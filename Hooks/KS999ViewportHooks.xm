@@ -1,0 +1,248 @@
+#import <objc/runtime.h>
+#import "KS999Viewports.h"
+#import "KS999BottomBar.h"
+
+static void ks999_requestViewportForScroll(UIScrollView *scroll) {
+    for (UIResponder *r = scroll.nextResponder; r; r = r.nextResponder) {
+        if (![r isKindOfClass:UIViewController.class]) continue;
+        ks999_requestViewportForController((UIViewController *)r);
+        return;
+    }
+}
+
+%group KS999ViewportCubeSwitch
+%hook KS999KwaiCubeBox
+- (void)p_finishedSwitchVCTransitionWithSelectedIndex:(unsigned long long)index {
+    %orig;
+    ks999_requestViewportForController(self);
+}
+%end
+%end
+
+%group KS999ViewportRootAppearance
+%hook KS999KwaiCubeRootAppearance
+- (void)viewDidAppear:(BOOL)animated {
+    %orig;
+    ks999_refreshRootBottomBar(self);
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    ks999_finishFeaturedViewportLayout(self);
+    ks999_refreshRootBottomBar(self);
+}
+%end
+%end
+
+%group KS999ViewportFriendsSwitch
+%hook KS999KwaiFriendsContainer
+- (void)pageIndexChangedFrom:(unsigned long long)oldIndex to:(unsigned long long)newIndex {
+    %orig;
+    ks999_requestViewportForController(self);
+}
+%end
+%end
+
+%group KS999ViewportMall
+%hook KS999KwaiMallPage
+- (double)getBottomOffset {
+    const double offset = %orig;
+    return ks999_mallBottomOffset(self, offset);
+}
+%end
+%hook KS999KwaiMallRoot
+- (void)p_layoutRootForHost:(UIView *)host {
+    ks999_runMallRootLayout(self, host, ^{ %orig(host); });
+}
+%end
+%hook KS999KwaiMallContainer
+- (void)viewDidLayoutSubviews {
+    %orig;
+    ks999_requestViewportForController(self);
+}
+%end
+%end
+
+%group KS999ViewportNearby
+%hook KS999KwaiNearby
+- (void)viewDidLayoutSubviews {
+    %orig;
+    ks999_requestViewportForController(self);
+}
+%end
+%end
+
+%group KS999ViewportLocalLife
+%hook KS999KwaiLocalLife
+- (void)uiManagerDidPerformMounting:(id)manager {
+    %orig;
+    __weak UIViewController *owner = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ks999_requestViewportForController(owner);
+    });
+}
+- (void)viewDidLayoutSubviews {
+    %orig;
+    ks999_requestViewportForController(self);
+}
+%end
+%end
+
+%group KS999ViewportFeed
+%hook KS999KwaiVideoBrowse
+- (void)viewDidLayoutSubviews {
+    %orig;
+    if ([self isKindOfClass:objc_lookUpClass("KSGRTabBarFeaturedBrowseViewController")]) {
+        ks999_finishFeaturedViewportLayout(self);
+    } else if ([self isKindOfClass:objc_lookUpClass("KSGRFriendsSlideViewController")]) {
+        ks999_requestViewportForController(self);
+    }
+}
+%end
+%hook KS999KwaiVideoTable
+- (void)scrollViewDidEndDragging:(UIScrollView *)scroll willDecelerate:(BOOL)decelerate {
+    %orig;
+    if (!decelerate && scroll == self) ks999_requestViewportForScroll(scroll);
+}
+- (void)scrollViewDidEndDecelerating:(UIScrollView *)scroll {
+    %orig;
+    if (scroll == self) ks999_requestViewportForScroll(scroll);
+}
+- (void)scrollViewDidEndScrollingAnimation:(UIScrollView *)scroll {
+    %orig;
+    if (scroll == self) ks999_requestViewportForScroll(scroll);
+}
+%end
+%end
+
+%group KS999ViewportFeaturedMedia
+%hook KS999KwaiFeaturedDetail
+- (void)viewDidLayoutSubviews {
+    %orig;
+    ks999_requestFeaturedMediaUpdate(self);
+}
+%end
+%end
+
+%group KS999ViewportPlayerControls
+%hook KS999KwaiControlManager
+- (void)iterateToUpdateViewFrames {
+    ks999_runPlayerControlsLayout(self, ^{ %orig; });
+}
+%end
+%hook KS999KwaiControlContext
+- (UIEdgeInsets)superInsets {
+    return ks999_playerControlInsets(self, %orig);
+}
+%end
+%end
+
+%group KS999ViewportAdPlayerControls
+%hook KS999KwaiAdDetail
+- (void)viewDidLayoutSubviews {
+    %orig;
+    ks999_updateAdPlayerControls(self);
+}
+- (void)_layoutComponents {
+    %orig;
+    ks999_updateAdPlayerControls(self);
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    ks999_restoreAdPlayerControls(self);
+}
+%end
+%end
+
+BOOL ks999_installViewportHooks(void) {
+    static BOOL cube, root, friends, mall, nearby, life, feed, controls, adControls, featuredMedia;
+    if (!cube) {
+        Class cls = objc_lookUpClass("KSCubeBoxViewController");
+        if (cls && class_getInstanceMethod(cls, @selector(p_finishedSwitchVCTransitionWithSelectedIndex:))) {
+            %init(KS999ViewportCubeSwitch, KS999KwaiCubeBox = cls);
+            cube = YES;
+        }
+    }
+    if (!root) {
+        Class cls = objc_lookUpClass("KSCubeRootViewController");
+        if (cls && class_getInstanceMethod(cls, @selector(viewDidAppear:)) &&
+            class_getInstanceMethod(cls, @selector(viewDidLayoutSubviews))) {
+            %init(KS999ViewportRootAppearance, KS999KwaiCubeRootAppearance = cls);
+            root = YES;
+        }
+    }
+    if (!friends) {
+        Class cls = objc_lookUpClass("KSSocialNotifyFriendPageViewController");
+        if (cls && class_getInstanceMethod(cls, @selector(pageIndexChangedFrom:to:))) {
+            %init(KS999ViewportFriendsSwitch, KS999KwaiFriendsContainer = cls);
+            friends = YES;
+        }
+    }
+    if (!mall) {
+        Class page = objc_lookUpClass("KSMNexPage");
+        Class root = objc_lookUpClass("KSMNexHomePageContainer");
+        Class controller = objc_lookUpClass("KSMerchantMallContainerViewController");
+        if (page && root && controller && class_getInstanceMethod(page, @selector(getBottomOffset)) &&
+            class_getInstanceMethod(root, @selector(p_layoutRootForHost:)) &&
+            class_getInstanceMethod(controller, @selector(viewDidLayoutSubviews))) {
+            %init(KS999ViewportMall, KS999KwaiMallPage = page, KS999KwaiMallRoot = root,
+                                    KS999KwaiMallContainer = controller);
+            mall = YES;
+        }
+    }
+    if (!nearby) {
+        Class cls = objc_lookUpClass("KSGeminiMortiseLocalViewController");
+        if (cls && class_getInstanceMethod(cls, @selector(viewDidLayoutSubviews))) {
+            %init(KS999ViewportNearby, KS999KwaiNearby = cls);
+            nearby = YES;
+        }
+    }
+    if (!life) {
+        Class cls = objc_lookUpClass("KSLLHomePageViewController");
+        if (cls && class_getInstanceMethod(cls, @selector(viewDidLayoutSubviews)) &&
+            class_getInstanceMethod(cls, @selector(uiManagerDidPerformMounting:))) {
+            %init(KS999ViewportLocalLife, KS999KwaiLocalLife = cls);
+            life = YES;
+        }
+    }
+    if (!feed) {
+        Class browse = objc_lookUpClass("KSGRTabBarBrowseViewController");
+        Class table = objc_lookUpClass("KSGRBrowseTableView");
+        if (browse && table && class_getInstanceMethod(browse, @selector(viewDidLayoutSubviews)) &&
+            class_getInstanceMethod(table, @selector(scrollViewDidEndDragging:willDecelerate:)) &&
+            class_getInstanceMethod(table, @selector(scrollViewDidEndDecelerating:)) &&
+            class_getInstanceMethod(table, @selector(scrollViewDidEndScrollingAnimation:))) {
+            %init(KS999ViewportFeed, KS999KwaiVideoBrowse = browse, KS999KwaiVideoTable = table);
+            feed = YES;
+        }
+    }
+    if (feed && !controls) {
+        Class manager = objc_lookUpClass("KSTangramLayoutManager");
+        Class context = objc_lookUpClass("KSTangramSlideLayoutContext");
+        if (manager && context && class_getInstanceMethod(manager, @selector(iterateToUpdateViewFrames)) &&
+            class_getInstanceMethod(manager, @selector(context)) && class_getInstanceMethod(context, @selector(superInsets))) {
+            %init(KS999ViewportPlayerControls, KS999KwaiControlManager = manager,
+                                              KS999KwaiControlContext = context);
+            controls = YES;
+        }
+    }
+    if (feed && !adControls) {
+        Class cls = objc_lookUpClass("KSAdTabBarFeedViewController");
+        if (cls && class_getInstanceMethod(cls, @selector(viewDidLayoutSubviews)) &&
+            class_getInstanceMethod(cls, @selector(_layoutComponents)) &&
+            class_getInstanceMethod(cls, @selector(viewDidDisappear:))) {
+            %init(KS999ViewportAdPlayerControls, KS999KwaiAdDetail = cls);
+            adControls = YES;
+        }
+    }
+    if (!featuredMedia) {
+        Class detail = objc_lookUpClass("KSTabBarNewSlideFeedViewController");
+        Class photo = objc_lookUpClass("KSTabBarFeedPhotoComponent");
+        if (detail && photo && class_getInstanceMethod(detail, @selector(viewDidLayoutSubviews)) &&
+            class_getInstanceMethod(detail, @selector(photoComponent)) &&
+            class_getInstanceMethod(photo, @selector(resetComponentFrame))) {
+            %init(KS999ViewportFeaturedMedia, KS999KwaiFeaturedDetail = detail);
+            featuredMedia = YES;
+        }
+    }
+    return cube && root && friends && mall && nearby && life && feed && controls && adControls && featuredMedia;
+}

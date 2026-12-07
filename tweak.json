@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "name": "KS999",
+  "id": "ks999",
+  "display_name": "视频全屏+底栏透明",
+  "class_prefix": "KS999",
+  "symbol_prefix": "ks999",
+  "package": "com.ygxmm.ks999",
+  "bundle": "com.jiangjia.gif",
+  "sdk_version": "16.5",
+  "minimum_ios": "14.0",
+  "preferences": false,
+  "slider": false,
+  "github_actions": false
+}

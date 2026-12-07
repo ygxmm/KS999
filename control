@@ -1,0 +1,9 @@
+Package: com.ygxmm.ks999
+Name: KS999
+Version: 5.2.0
+Architecture: iphoneos-arm
+Description: 快手增强：开屏广告过滤、精选广告过滤、视频全屏、底栏透明与动态文字、精选直播控件适配
+Maintainer: ygxmm
+Author: ygxmm
+Section: Tweaks
+Depends: mobilesubstrate
