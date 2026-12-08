@@ -21,6 +21,35 @@ class Contracts(unittest.TestCase):
         self.assertNotIn('ks999_requestViewportUpdate', body)
         self.assertEqual(V.count('[photo resetComponentFrame];'), 1)
 
+    def test_native_pages_player_uses_same_media_writer(self):
+        body = V.partition('static void ks999_reconcileFeaturedMedia(')[2].partition('static void ks999_restoreFeed(')[0]
+        self.assertIn('ks999_featuredPlayerBelongsToMedia(', body)
+        self.assertNotIn('player.superview != media ||', body)
+        self.assertIn('player.superview != media && [photo respondsToSelector:@selector(photoPagesView)] ? photo.photoPagesView : nil', body)
+        self.assertIn('object_getClass(pages) == objc_getClass("KSThanosPagesView")', body)
+        self.assertIn('exactPages && [player isDescendantOfView:pages]', body)
+        for value in ('media.window', 'player.window', 'pages.superview', 'pages.window'):
+            self.assertIn(value, body)
+        self.assertLess(body.index('ks999_featuredPlayerBelongsToMedia('), body.index('[photo resetComponentFrame];'))
+        self.assertEqual(body.count('[photo resetComponentFrame];'), 1)
+        for bad in ('setFrame:', '.frame =', '.bounds =', 'dispatch_after', 'dispatch_async', 'layoutIfNeeded'):
+            self.assertNotIn(bad, body)
+
+    def test_native_pages_keeps_current_feed_restore_and_dedup(self):
+        body = V.partition('static void ks999_reconcileFeaturedMedia(')[2].partition('static void ks999_restoreFeed(')[0]
+        for gate in ('record.owner != owner', 'record.config != config', 'record.table != table',
+                     'record.bar != bar', 'record.restoredConfig', 'ks999_isBottomBarTransparentEnabled()',
+                     'candidate.index != index', 'if (cell) return;', 'item.layoutConfig != config',
+                     'detail.updatingContentLayout', 'ks999_videoZooming(detail)',
+                     'photo.feedDetailViewController != detail', '!model.isVideo', 'model.isPanoramicVideo',
+                     '!layout.isFullScreenAdapted', 'media.superview != host',
+                     '[photo useDuoContentLayout]', '[photo useAdPhotoLayout]', '[photo useProfileStateLayout]',
+                     'ks999_mediaViewportNeedsReset(', 'ks999_failedFeaturedMediaLayoutKey'):
+            self.assertIn(gate, body)
+        self.assertIn('#import "KS999FollowDetail.h"', V)
+        declaration = (P/'Headers/KS999FollowDetail.h').read_text()
+        self.assertIn('@property (nonatomic, readonly) UIView *photoPagesView;', declaration)
+
     def test_layout_hooks_use_same_commit(self):
         for name in ('KS999KwaiCubeRootAppearance', 'KS999KwaiVideoBrowse'):
             hook = H.partition('%hook '+name)[2].partition('%end')[0]

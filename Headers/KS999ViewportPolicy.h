@@ -23,6 +23,18 @@ static inline bool ks999_mediaViewportNeedsReset(double width, double targetHeig
         fabs(mediaWidth - width) <= 2.0 && fabs(mediaHeight - previousHeight) <= 2.0;
 }
 
+// 直接归属优先且保留原行为；否则只认当前 photo 的精确原生 pages。
+static inline bool ks999_featuredPlayerBelongsToMedia(const void *media, const void *playerParent,
+                                                       const void *mediaWindow, const void *playerWindow,
+                                                       const void *photoPages, const void *pagesParent,
+                                                       const void *pagesWindow, bool exactPagesClass,
+                                                       bool playerInPages) {
+    if (!media) return false;
+    if (playerParent == media) return true;
+    if (!mediaWindow || playerWindow != mediaWindow || pagesWindow != mediaWindow) return false;
+    return photoPages && exactPagesClass && pagesParent == media && playerInPages;
+}
+
 // 画面使用全高分页。控件的有效底边保留扩展前的位置。
 static inline double ks999_playerBottomInset(double nativeInset, double nativeHeight, double fullHeight) {
     if (!isfinite(nativeInset) || !isfinite(nativeHeight) || !isfinite(fullHeight) ||

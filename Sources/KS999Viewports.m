@@ -711,8 +711,16 @@ static void ks999_reconcileFeaturedMedia(KS999KwaiCubeBottomBar *bar) {
     UIView *player = photo.playerView;
     KS999KwaiPhotoLayout *layout = photo.photoLayoutInfo;
     if (!ks999_isClass(layout, "KSSlideFeedPhotoLayoutInfo") || !layout.isFullScreenAdapted ||
-        media.superview != host || !ks999_isClass(player, "KSVideoImageView") || player.superview != media ||
+        media.superview != host || !ks999_isClass(player, "KSVideoImageView") ||
         !CGAffineTransformIsIdentity(media.transform)) return;
+    // 旧直连路径不读取分页属性；嵌套路径只接受当前 photo 自己的原生 pages。
+    UIView *pages = player.superview != media && [photo respondsToSelector:@selector(photoPagesView)] ? photo.photoPagesView : nil;
+    const BOOL exactPages = pages && object_getClass(pages) == objc_getClass("KSThanosPagesView");
+    if (!ks999_featuredPlayerBelongsToMedia((__bridge const void *)media, (__bridge const void *)player.superview,
+        (__bridge const void *)media.window, (__bridge const void *)player.window,
+        (__bridge const void *)pages, exactPages ? (__bridge const void *)pages.superview : NULL,
+        exactPages ? (__bridge const void *)pages.window : NULL, exactPages,
+        exactPages && [player isDescendantOfView:pages])) return;
     const CGSize stored = layout.viewportContainerSize;
     const CGRect frame = layout.photoComponentFrame;
     if (!ks999_mediaViewportNeedsReset(target.width, target.height, previous.height, stored.width, stored.height) ||
