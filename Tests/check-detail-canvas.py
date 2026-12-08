@@ -20,7 +20,7 @@ class CanvasContracts(unittest.TestCase):
   self.assertNotRegex(b,r'bizType|useIntent|FollowDetailContainerFactory')
  def test_current_binding_bidirectional(self):
   b=part('static KS999DetailBinding *ks999_detailBinding(', '// 控件仅作只读快照')
-  for x in ('detail.parentViewController!=page','[cell.grootViewItem viewController]!=detail','[cell.grootViewItem layoutConfig]!=page.layoutConfig','[photo viewModel]!=detail.viewModel','[detail.viewModel feed]!=photo.feed','matches!=1 || cell.index!=index','rect.origin.y,table.bounds.origin.y'):
+  for x in ('detail.parentViewController!=page','[cell.grootViewItem viewController]!=detail','[cell.grootViewItem layoutConfig]!=page.layoutConfig','[photo viewModel]!=detail.viewModel','[detail.viewModel feed]!=photo.feed','![cells containsObject:cell]','matches!=1','ks999_detailCanvasCanPrepareCell(cell.index,index,rect.origin.y-table.bounds.origin.y'):
    self.assertIn(x,b)
  def test_media_not_forced_fill(self):
   self.assertNotIn('.isFullScreenAdapted',S)
@@ -38,9 +38,30 @@ class CanvasContracts(unittest.TestCase):
   self.assertNotIn('%hook CALayer',H)
   self.assertNotIn('- (UIColor *)_backgroundViewBackgroundColorForFeed:',H)
  def test_scoped_input_and_finally(self):
-  for x in ('ks999_detailCanvasTakeInput(&consumed,b && config==b.config && model==b.model)','if (take) scope.consumed=consumed;','@finally { ks999_detailScope=previous; }','id result=nativeBuilder();'):
+  for x in ('BOOL sameArguments=b && config==b.config && model==b.model;','id result=nativeBuilder();','ks999_detailCanvasTakeInput(&consumed,sameArguments,eligible)','@finally { ks999_detailScope=previous; }','scope.normalized=YES;'):
    self.assertIn(x,S)
   self.assertEqual(S.count('id result=nativeBuilder();'),1)
+ def test_candidate_cell_exact_page_geometry(self):
+  self.assertIn('ks999_detailCanvasCanPrepareCell(cell.index,index,rect.origin.y-table.bounds.origin.y',S)
+  self.assertIn('table.bounds.size.height,matches==1',S)
+  self.assertIn('!ks999_detailClass(cell,"KSTBrowseTableViewCell")',S)
+ def test_media_canvas_retained_only_for_same_paging_binding(self):
+  b=part('static KS999DetailBinding *ks999_detailResolveLayoutBinding(', 'static void ks999_detailForgetMediaState(')
+  for x in ('old && old.photo==photo && ks999_detailSame(old)','ks999_detailOwnsMedia(previous)','ks999_detailPageReady(old.page)','ks999_detailPagingInFlight(old)','ks999_detailCellMatchesPagingTarget(old)','ks999_detailLayoutAction(facts)','rejected && ks999_detailSame(rejected)'):
+   self.assertIn(x,b)
+  b=part('void ks999_runFollowPhotoLayout(', 'id ks999_buildFollowPhotoConfig(')
+  self.assertIn('ks999_detailResolveLayoutBinding(value,current,old,',b)
+  self.assertIn('scope.binding=b;ks999_detailScope=scope;',b)
+  self.assertEqual(b.count('@try { nativeLayout(); }'),1)
+  self.assertIn('ks999_detailOwnsMedia(old)) return;',b)
+  self.assertIn('if (!ks999_detailControlsEqual(controls))',b)
+  self.assertIn('ks999_detailNativeReset(value);return;',b)
+  update=part('void ks999_updateFollowDetail(', 'void ks999_updateFollowBrowse(')
+  self.assertIn('ks999_detailResolveLayoutBinding(photo,nil,old,enabled,&action)',update)
+ def test_retained_binding_does_not_bypass_media_modes_or_new_windows(self):
+  b=part('static BOOL ks999_detailCellMatchesPagingTarget(', 'static KS999DetailBinding *ks999_detailResolveLayoutBinding(')
+  for x in ('ks999_detailMediaModeAllowed(b.photo,b.detail)','ks999_detailOrdinaryMedia(b.photo,b.media)','b.host.window!=b.window','b.media.window!=b.window','b.table.window!=b.window','distance>1','ks999_detailCanvasNear(b.bottom,b.config.bottomTabBarHeight)','cell.index==index','fabs(rect.origin.y-b.table.bounds.origin.y)<=b.fullSize.height+.5'):
+   self.assertIn(x,b)
  def test_ui_not_written_and_world_geometry_checked(self):
   for pattern in (r'\b(?:v|view|node|input|fake|bg|table|b\.(?:host|media|player|pagesView)|g\.view)\.(?:frame|bounds|contentOffset|contentSize|transform|browseVCSize|slideVCSize)\s*=',r'setFrame:|setBounds:|setContentOffset:|dispatch_after|NSTimer'):
    self.assertNotRegex(S,pattern)

@@ -56,6 +56,8 @@
 
 @interface KS999KwaiFeaturedTable : UIScrollView
 @property (nonatomic, readonly) unsigned long long currentIndex;
+@property (nonatomic, readonly) BOOL isRepositioning;
+@property (nonatomic, readonly) BOOL isFastAnimation;
 @end
 
 @interface KS999KwaiFeaturedCell : UIView

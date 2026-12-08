@@ -1,5 +1,6 @@
 #import "KS999FollowDetail.h"
 #import "KS999DetailCanvasPolicy.h"
+#import "KS999DetailLayoutPolicy.h"
 #import "KS999DetailPresentationPolicy.h"
 #import "KS999Config.h"
 #import <objc/runtime.h>
@@ -102,13 +103,16 @@ static BOOL ks999_detailOrdinaryMedia(KS999KwaiPhotoComponent *photo, UIView *me
     return (feed.isVideo || feed.isImage || feed.isLivePhoto || album) &&
         !feed.isPanoramicVideo && ![feed kIsAd];
 }
+static BOOL ks999_detailMediaModeAllowed(KS999KwaiPhotoComponent *photo, KS999KwaiFollowDetail *detail) {
+    return ks999_detailClass(detail,"KSTabBarNewSlideFeedViewController") && detail.photoComponent==photo &&
+        !detail.updatingContentLayout && !detail.isInZoomInCleanScreenMode && ![detail isVideoZoomingModeUsed] &&
+        ![detail isInCommentVideoZoomingMode] && !detail.presentedViewController &&
+        ![photo useDuoContentLayout] && ![photo useAdPhotoLayout] && ![photo useProfileStateLayout];
+}
 static KS999DetailBinding *ks999_detailBinding(KS999KwaiPhotoComponent *photo) {
     if (!NSThread.isMainThread || !ks999_detailClass(photo,"KSTabBarFeedPhotoComponent")) return nil;
     KS999KwaiFollowDetail *detail=(id)photo.feedDetailViewController;
-    if (!ks999_detailClass(detail,"KSTabBarNewSlideFeedViewController") || detail.photoComponent!=photo ||
-        detail.updatingContentLayout || detail.isInZoomInCleanScreenMode || [detail isVideoZoomingModeUsed] ||
-        [detail isInCommentVideoZoomingMode] || detail.presentedViewController ||
-        [photo useDuoContentLayout] || [photo useAdPhotoLayout] || [photo useProfileStateLayout]) return nil;
+    if (!ks999_detailMediaModeAllowed(photo,detail)) return nil;
     UIView *host=detail.viewIfLoaded; KS999KwaiFeaturedCell *cell=(id)host.superview;
     UIScrollView *table=(id)cell.superview; KS999KwaiFollowBrowse *page=ks999_detailPage(table);
     if (!ks999_detailPageReady(page) || page.tableView!=table || detail.parentViewController!=page ||
@@ -120,16 +124,17 @@ static KS999DetailBinding *ks999_detailBinding(KS999KwaiPhotoComponent *photo) {
     if (![cells isKindOfClass:NSArray.class] || ![cells containsObject:cell]) return nil;
     unsigned matches=0; unsigned long long index=((KS999KwaiFeaturedTable *)table).currentIndex;
     for (KS999KwaiFeaturedCell *c in cells)
-        if (ks999_detailClass(c,"KSTBrowseTableViewCell") && c.superview==table && c.index==index) matches++;
+        if (ks999_detailClass(c,"KSTBrowseTableViewCell") && c.superview==table && c.index==cell.index) matches++;
     UIView *media=[photo view], *player=photo.playerView;
-    if (matches!=1 || cell.index!=index || !media || media.superview!=host ||
+    if (matches!=1 || ![cells containsObject:cell] || !media || media.superview!=host ||
         !ks999_detailOrdinaryMedia(photo,media) || [photo viewModel]!=detail.viewModel ||
         [detail.viewModel feed]!=photo.feed || !ks999_detailClass(detail.viewModel,"KSFeedViewModel") ||
         host.window!=page.viewIfLoaded.window || media.window!=host.window ||
         !ks999_detailSize(host.bounds.size,table.bounds.size)) return nil;
     CGRect rect=[host convertRect:host.bounds toView:table];
     if (!ks999_detailCanvasNear(rect.origin.x,table.bounds.origin.x) ||
-        !ks999_detailCanvasNear(rect.origin.y,table.bounds.origin.y)) return nil;
+        !ks999_detailCanvasCanPrepareCell(cell.index,index,rect.origin.y-table.bounds.origin.y,
+                                          table.bounds.size.height,matches==1)) return nil;
     if (player && (![player isDescendantOfView:media] || player.window!=host.window)) return nil;
     KS999DetailBinding *b=[KS999DetailBinding new];
     b.page=page;b.context=page.factoryContext;b.detail=detail;b.photo=photo;b.config=page.layoutConfig;
@@ -162,7 +167,6 @@ static NSArray *ks999_detailControls(KS999DetailBinding *b) {
         [pending addObjectsFromArray:node.subviews];
     }
     if (pending.count) return nil;
-    // 媒体视图之外的文案/操作区，加上组件明确暴露的内部控件。
     for (NSString *name in @[@"pictureIcon",@"enterVerticalModeIcon",@"backButton",@"bottomControlView"]) {
         SEL s=NSSelectorFromString(name);
         Method m=class_getInstanceMethod(object_getClass(b.photo),s);
@@ -219,6 +223,58 @@ static BOOL ks999_detailOwnsMedia(KS999DetailMediaState *s) {
         CGAffineTransformEqualToTransform(b.media.transform,s.mediaTransform) &&
         (!b.player || CGAffineTransformEqualToTransform(b.player.transform,s.playerTransform));
 }
+static BOOL ks999_detailPagingInFlight(KS999DetailBinding *b) {
+    if (!b || !ks999_detailClass(b.table,"KSGRBrowseTableView")) return NO;
+    KS999KwaiFeaturedTable *table=(id)b.table;
+    return table.tracking || table.dragging || table.decelerating ||
+        table.isRepositioning || table.isFastAnimation;
+}
+static BOOL ks999_detailCellMatchesPagingTarget(KS999DetailBinding *b) {
+    if (!b || !ks999_detailSame(b) || !ks999_detailPageReady(b.page) ||
+        !ks999_detailMediaModeAllowed(b.photo,b.detail) || !ks999_detailOrdinaryMedia(b.photo,b.media) ||
+        b.host.window!=b.window || b.media.window!=b.window || b.table.window!=b.window ||
+        (b.player && b.player.window!=b.window) || (b.pagesView && b.pagesView.window!=b.window) ||
+        !ks999_detailSize(b.fullSize,b.host.bounds.size) || !ks999_detailSize(b.fullSize,b.table.bounds.size) ||
+        !ks999_detailCanvasNear(b.bottom,b.config.bottomTabBarHeight)) return NO;
+    NSArray *cells=[b.table cellsOnTableView];
+    if (![cells isKindOfClass:NSArray.class] || cells.count>32 || ![cells containsObject:b.cell]) return NO;
+    unsigned long long current=((KS999KwaiFeaturedTable *)b.table).currentIndex;
+    unsigned long long index=b.cell.index;
+    unsigned long long distance=index>current?index-current:current-index;
+    if (distance>1) return NO;
+    unsigned matches=0;
+    for (KS999KwaiFeaturedCell *cell in cells)
+        if (ks999_detailClass(cell,"KSTBrowseTableViewCell") && cell.superview==b.table &&
+            cell.index==index) matches++;
+    CGRect rect=[b.host convertRect:b.host.bounds toView:b.table];
+    return matches==1 && ks999_detailCanvasNear(rect.origin.x,b.table.bounds.origin.x) &&
+        isfinite(rect.origin.y) && fabs(rect.origin.y-b.table.bounds.origin.y)<=b.fullSize.height+.5;
+}
+static KS999DetailBinding *ks999_detailResolveLayoutBinding(id photo,
+        KS999DetailBinding *current, KS999DetailMediaState *previous,
+        BOOL enabled, KS999DetailLayoutAction *actionResult) {
+    KS999DetailBinding *old=previous?previous.binding:nil;
+    BOOL oldSame=old && old.photo==photo && ks999_detailSame(old);
+    BOOL oldOwned=oldSame && ks999_detailOwnsMedia(previous);
+    BOOL pageReady=oldSame && ks999_detailPageReady(old.page);
+    BOOL paging=oldSame && ks999_detailPagingInFlight(old);
+    BOOL sameTarget=oldSame && ks999_detailCellMatchesPagingTarget(old);
+    KS999DetailBinding *rejected=objc_getAssociatedObject(photo,&ks999_detailRejectedKey);
+    BOOL rejectedSame=rejected && ks999_detailSame(rejected) &&
+        ((current && ks999_detailSize(rejected.fullSize,current.fullSize)) ||
+         (oldSame && ks999_detailSize(rejected.fullSize,old.fullSize)));
+    KS999DetailLayoutFacts facts={enabled,photo==ks999_detailRestoring,current!=nil,
+        oldSame,oldOwned,pageReady,paging,sameTarget,rejectedSame};
+    KS999DetailLayoutAction action=ks999_detailLayoutAction(facts);
+    if (actionResult) *actionResult=action;
+    if (action==KS999DetailLayoutCurrent) return current;
+    if (action==KS999DetailLayoutRetained) return old;
+    return nil;
+}
+static void ks999_detailForgetMediaState(id photo) {
+    objc_setAssociatedObject(photo,&ks999_detailMediaKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [ks999_detailPhotos removeObject:photo];
+}
 static void ks999_detailNativeReset(KS999KwaiPhotoComponent *photo) {
     id previous=ks999_detailRestoring;ks999_detailRestoring=photo;
     @try { [photo resetComponentFrame]; } @finally { ks999_detailRestoring=previous; }
@@ -233,19 +289,20 @@ static void ks999_detailRestoreMedia(KS999KwaiPhotoComponent *photo) {
 }
 void ks999_runFollowPhotoLayout(id value, dispatch_block_t nativeLayout) {
     if (!NSThread.isMainThread) { nativeLayout();return; }
-    KS999DetailBinding *b=ks999_isBottomBarTransparentEnabled() && value!=ks999_detailRestoring ?
+    KS999DetailMediaState *old=objc_getAssociatedObject(value,&ks999_detailMediaKey);
+    KS999DetailBinding *current=ks999_isBottomBarTransparentEnabled() && value!=ks999_detailRestoring ?
         ks999_detailBinding(value):nil;
-    KS999DetailBinding *rejected=objc_getAssociatedObject(value,&ks999_detailRejectedKey);
-    if (rejected && ks999_detailSame(rejected) && b && ks999_detailSize(rejected.fullSize,b.fullSize)) b=nil;
+    KS999DetailBinding *b=ks999_detailResolveLayoutBinding(value,current,old,
+        ks999_isBottomBarTransparentEnabled(),NULL);
     NSArray *controls=b?ks999_detailControls(b):nil;
-    KS999DetailScope *previous=ks999_detailScope,*scope=b && controls?[KS999DetailScope new]:nil;
+    KS999DetailScope *previous=ks999_detailScope,*scope=(b && controls)?[KS999DetailScope new]:nil;
     scope.binding=b;ks999_detailScope=scope;
     @try { nativeLayout(); } @finally { ks999_detailScope=previous; }
-    objc_setAssociatedObject(value,&ks999_detailMediaKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    [ks999_detailPhotos removeObject:value];
-    if (!scope.normalized || !ks999_detailSame(b)) return;
+    if ((!scope || !scope.normalized) && b && old.binding.photo==value &&
+        ks999_detailOwnsMedia(old)) return;
+    ks999_detailForgetMediaState(value);
+    if (!scope || !scope.normalized || !ks999_detailSame(b)) return;
     if (!ks999_detailControlsEqual(controls)) {
-        // 本次媒体事务牵动控件则走原生重算撤回，不把UI挪回或强行写frame。
         objc_setAssociatedObject(value,&ks999_detailRejectedKey,b,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         ks999_detailNativeReset(value);return;
     }
@@ -262,19 +319,22 @@ void ks999_runFollowPhotoLayout(id value, dispatch_block_t nativeLayout) {
 id ks999_buildFollowPhotoConfig(id config,id model,id (^nativeBuilder)(void)) {
     KS999DetailScope *scope=NSThread.isMainThread?ks999_detailScope:nil;
     KS999DetailBinding *b=scope.binding;
-    bool consumed=scope.consumed;
-    BOOL take=ks999_detailCanvasTakeInput(&consumed,b && config==b.config && model==b.model);
-    if (take) scope.consumed=consumed;
+    BOOL sameArguments=b && config==b.config && model==b.model;
     id result=nativeBuilder();
-    if (!take || !ks999_detailClass(result,"KSSlideFeedPhotoLayoutConfig") || !ks999_detailSame(b)) return result;
+    if (!ks999_detailClass(result,"KSSlideFeedPhotoLayoutConfig") || !sameArguments ||
+        !ks999_detailSame(b) || !scope || scope.consumed) return result;
     KS999KwaiFollowMediaInput *input=result;
     KS999DetailCanvasFacts f={ks999_isBottomBarTransparentEnabled(),NSThread.isMainThread,
         ks999_detailPageReady(b.page),ks999_detailOrdinaryMedia(b.photo,b.media),
         input.isTransparentBottomBar,input.isFullScreenPhone,b.fullSize.width,b.fullSize.height,
         input.slideVCSize.width,input.slideVCSize.height,b.bottom,input.feedBottomBarHeight};
-    if (ks999_detailCanvasCanNormalize(f)) {
-        // 仅此媒体工厂临时输入；原生playerSize/比例/文字布局/其它控件计算全部原样。
-        input.feedBottomBarHeight=0;scope.normalized=YES;
+    BOOL eligible=ks999_detailCanvasCanNormalize(f);
+    bool consumed=scope.consumed;
+    BOOL take=ks999_detailCanvasTakeInput(&consumed,sameArguments,eligible);
+    if (take) {
+        input.feedBottomBarHeight=0;
+        scope.consumed=consumed;
+        scope.normalized=YES;
     }
     return result;
 }
@@ -539,15 +599,17 @@ void ks999_updateFollowDetail(UIViewController *value) {
         !ks999_detailClass(value,"KSTabBarNewSlideFeedViewController")) return;
     KS999KwaiPhotoComponent *photo=[(KS999KwaiFollowDetail *)value photoComponent];
     KS999DetailBinding *b=ks999_detailBinding(photo);
+    BOOL enabled=ks999_isBottomBarTransparentEnabled();
+    if (!enabled)
+        objc_setAssociatedObject(photo,&ks999_detailRejectedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!b) {
         KS999DetailMediaState *old=objc_getAssociatedObject(photo,&ks999_detailMediaKey);
-        if (ks999_isBottomBarTransparentEnabled() && ks999_detailOwnsMedia(old) &&
-            ks999_detailPageReady(old.binding.page) &&
-            (old.binding.table.tracking || old.binding.table.dragging || old.binding.table.decelerating)) return;
+        KS999DetailLayoutAction action=KS999DetailLayoutNative;
+        ks999_detailResolveLayoutBinding(photo,nil,old,enabled,&action);
+        if (action==KS999DetailLayoutRetained) return;
         ks999_detailRestoreMedia(photo);return;
     }
-    if (!ks999_isBottomBarTransparentEnabled()) {
-        objc_setAssociatedObject(photo,&ks999_detailRejectedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!enabled) {
         ks999_detailRestoreMedia(photo);
     } else if ([photo useSimplifyAdapt] &&
              !ks999_detailSame(objc_getAssociatedObject(photo,&ks999_detailRejectedKey)) &&

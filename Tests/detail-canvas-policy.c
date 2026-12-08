@@ -146,29 +146,64 @@ static void testContentIndependent(void) {
 
 static void testConsumption(void) {
     const struct {
-        bool initial, sameArguments, accepted, after;
+        bool initial, sameArguments, eligibleResult, accepted, after;
     } cases[] = {
-        {false, false, false, false}, {false, true, true, true},
-        {true, false, false, true}, {true, true, false, true}
+        {false, false, false, false, false},
+        {false, false, true, false, false},
+        {false, true, false, false, false},
+        {false, true, true, true, true},
+        {true, false, true, false, true},
+        {true, true, true, false, true}
     };
     for (unsigned i = 0; i < COUNT(cases); ++i) {
         bool consumed = cases[i].initial;
-        CHECK(ks999_detailCanvasTakeInput(&consumed, cases[i].sameArguments)
+        CHECK(ks999_detailCanvasTakeInput(&consumed, cases[i].sameArguments,
+                                         cases[i].eligibleResult)
               == cases[i].accepted);
         CHECK(consumed == cases[i].after);
     }
+
+    /* 参数匹配但首次结果无效时保留槽位，随后有效结果只消费一次。 */
     bool consumed = false;
-    CHECK(!ks999_detailCanvasTakeInput(&consumed, false));
+    CHECK(!ks999_detailCanvasTakeInput(&consumed, true, false));
     CHECK(!consumed);
-    CHECK(!ks999_detailCanvasTakeInput(&consumed, false));
+    CHECK(ks999_detailCanvasTakeInput(&consumed, true, true));
+    CHECK(consumed);
+    CHECK(!ks999_detailCanvasTakeInput(&consumed, true, true));
+    CHECK(consumed);
+
+    /* 参数不匹配且结果无效不消费，后续匹配的有效结果仍可消费。 */
+    consumed = false;
+    CHECK(!ks999_detailCanvasTakeInput(&consumed, false, false));
     CHECK(!consumed);
-    CHECK(ks999_detailCanvasTakeInput(&consumed, true));
+    CHECK(ks999_detailCanvasTakeInput(&consumed, true, true));
     CHECK(consumed);
-    CHECK(!ks999_detailCanvasTakeInput(&consumed, true));
-    CHECK(!ks999_detailCanvasTakeInput(&consumed, false));
-    CHECK(consumed);
-    CHECK(!ks999_detailCanvasTakeInput(NULL, false));
-    CHECK(!ks999_detailCanvasTakeInput(NULL, true));
+
+    /* CanNormalize 拒绝非有限和尺寸不匹配的结果时，不应烧掉输入槽。 */
+    const unsigned rejectedCases = 2;
+    for (unsigned i = 0; i < rejectedCases; ++i) {
+        KS999DetailCanvasFacts f = validFacts();
+        if (i == 0) {
+            f.width = NAN;
+        } else {
+            f.sourceWidth += 1.0;
+        }
+        bool eligibleResult = ks999_detailCanvasCanNormalize(f);
+        CHECK(!eligibleResult);
+        consumed = false;
+        CHECK(!ks999_detailCanvasTakeInput(&consumed, true, eligibleResult));
+        CHECK(!consumed);
+        CHECK(ks999_detailCanvasTakeInput(&consumed, true,
+                                          ks999_detailCanvasCanNormalize(validFacts())));
+        CHECK(consumed);
+        CHECK(!ks999_detailCanvasTakeInput(&consumed, true,
+                                           ks999_detailCanvasCanNormalize(validFacts())));
+        CHECK(consumed);
+    }
+
+    CHECK(!ks999_detailCanvasTakeInput(NULL, false, false));
+    CHECK(!ks999_detailCanvasTakeInput(NULL, true, false));
+    CHECK(!ks999_detailCanvasTakeInput(NULL, true, true));
 }
 
 int main(void) {

@@ -37,10 +37,11 @@ static inline bool ks999_detailCanvasCanNormalize(KS999DetailCanvasFacts f) {
            ks999_detailCanvasNear(f.sourceBottom, f.nativeBottom);
 }
 
-/* Nonmatching inputs never consume the slot; the first match consumes once. */
+/* 仅当参数匹配且结果有效时，才消费本次输入槽。 */
 static inline bool ks999_detailCanvasTakeInput(bool *consumed,
-                                              bool sameArguments) {
-    if (!consumed || *consumed || !sameArguments) {
+                                              bool sameArguments,
+                                              bool eligibleResult) {
+    if (!consumed || *consumed || !sameArguments || !eligibleResult) {
         return false;
     }
     *consumed = true;
