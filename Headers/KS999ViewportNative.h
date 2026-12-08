@@ -75,6 +75,8 @@
 
 @interface KS999KwaiVideoFeed : NSObject
 @property (nonatomic, readonly) BOOL isVideo;
+@property (nonatomic, readonly) BOOL isImage;
+@property (nonatomic, readonly) BOOL isLivePhoto;
 @property (nonatomic, readonly) BOOL isPanoramicVideo;
 @end
 

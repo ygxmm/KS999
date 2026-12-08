@@ -1,0 +1,116 @@
+"""媒体画布与两项底部表现源码合同；不替代目标App图文/动图和UI视觉回归。"""
+from pathlib import Path
+import re,sys,unittest
+P=Path(sys.argv.pop(1)) if len(sys.argv)>1 and not sys.argv[1].startswith('-') else Path(__file__).resolve().parents[1]
+def read(n):
+ p=P/n
+ return p.read_text() if p.is_file() else ''
+S=read('Sources/KS999DetailCanvas.m');H=read('Hooks/KS999FollowDetailHooks.xm');C=read('Sources/KS999Config.m')
+def part(a,b):return S.partition(a)[2].partition(b)[0]
+class CanvasContracts(unittest.TestCase):
+ def test_old_writer_replaced_not_stacked(self):
+  self.assertFalse((P/'Sources/KS999FollowDetail.m').exists())
+  self.assertFalse((P/'Headers/KS999FollowDetailPolicy.h').exists())
+  self.assertIn('KS999DetailCanvasPolicy.h',S)
+  self.assertEqual(S.count('void ks999_runFollowPhotoLayout('),1)
+ def test_ownership_not_business_number(self):
+  b=part('static BOOL ks999_detailPageContext(', 'static BOOL ks999_detailPageReady(')
+  for x in ('ctx.containerVC!=page','ctx.layoutConfig!=page.layoutConfig','manager.context!=ctx','manager.delegate!=page','page.containerFactory.factoryContext!=ctx'):
+   self.assertIn(x,b)
+  self.assertNotRegex(b,r'bizType|useIntent|FollowDetailContainerFactory')
+ def test_current_binding_bidirectional(self):
+  b=part('static KS999DetailBinding *ks999_detailBinding(', '// 控件仅作只读快照')
+  for x in ('detail.parentViewController!=page','[cell.grootViewItem viewController]!=detail','[cell.grootViewItem layoutConfig]!=page.layoutConfig','[photo viewModel]!=detail.viewModel','[detail.viewModel feed]!=photo.feed','matches!=1 || cell.index!=index','rect.origin.y,table.bounds.origin.y'):
+   self.assertIn(x,b)
+ def test_media_not_forced_fill(self):
+  self.assertNotIn('.isFullScreenAdapted',S)
+  self.assertNotRegex(S,r'(?:playerSize|needOverspread|photoSkipCrop|photoFrameStyle|imageDisplayContentMode|scalingMode)\s*=')
+  self.assertNotIn('isVideo || album);',read('Headers/KS999DetailCanvasPolicy.h'))
+  self.assertEqual(S.count('input.feedBottomBarHeight=0;'),1)
+ def test_album_uses_feed_and_owned_surface(self):
+  b=part('static BOOL ks999_detailOrdinaryMedia(', 'static KS999DetailBinding *ks999_detailBinding(')
+  for x in ('feed.isVideo || feed.isImage || feed.isLivePhoto || album','!feed.isPanoramicVideo && ![feed kIsAd]'):
+   self.assertIn(x,b)
+  self.assertNotRegex(b,r'isGif|isAnimated|photoType\s*==')
+ def test_originals_once_and_no_global_hook(self):
+  self.assertEqual(H.count('%orig'),7)
+  self.assertNotIn('%hook UIView',H)
+  self.assertNotIn('%hook CALayer',H)
+  self.assertNotIn('- (UIColor *)_backgroundViewBackgroundColorForFeed:',H)
+ def test_scoped_input_and_finally(self):
+  for x in ('ks999_detailCanvasTakeInput(&consumed,b && config==b.config && model==b.model)','if (take) scope.consumed=consumed;','@finally { ks999_detailScope=previous; }','id result=nativeBuilder();'):
+   self.assertIn(x,S)
+  self.assertEqual(S.count('id result=nativeBuilder();'),1)
+ def test_ui_not_written_and_world_geometry_checked(self):
+  for pattern in (r'\b(?:v|view|node|input|fake|bg|table|b\.(?:host|media|player|pagesView)|g\.view)\.(?:frame|bounds|contentOffset|contentSize|transform|browseVCSize|slideVCSize)\s*=',r'setFrame:|setBounds:|setContentOffset:|dispatch_after|NSTimer'):
+   self.assertNotRegex(S,pattern)
+  for x in ('g.windowFrame=[v convertRect:v.bounds toView:b.window]','g.view.window!=g.window','ks999_detailRect(g.view.bounds,g.bounds)','[g.view convertRect:g.view.bounds toView:g.window],g.windowFrame','[node isKindOfClass:UILabel.class]','[node isKindOfClass:UIControl.class]'):
+   self.assertIn(x,S)
+ def test_ui_failure_withdraws_not_repositions(self):
+  b=part('void ks999_runFollowPhotoLayout(', 'id ks999_buildFollowPhotoConfig(')
+  self.assertIn('if (!ks999_detailControlsEqual(controls))',b)
+  self.assertIn('ks999_detailNativeReset(value);return;',b)
+  self.assertIn('ks999_detailRejectedKey,b',b)
+  self.assertNotIn('controls.frame',b)
+ def test_same_info_and_geometry_before_restore(self):
+  b=part('static BOOL ks999_detailOwnsMedia(', 'void ks999_runFollowPhotoLayout(')
+  for x in ('b.photo.photoLayoutInfo==s.info','s.photoFrame','s.mediaFrame','s.playerFrame','s.pagesFrame','BOOL restore=ks999_detailOwnsMedia(s)','if (restore) ks999_detailNativeReset(photo)'):
+   self.assertIn(x,b)
+ def test_bottom_transparency_is_page_owned_not_media_owned(self):
+  b=part('static void ks999_detailReconcileBar(', 'static void ks999_detailBarsForPage(')
+  self.assertIn('ks999_detailPageContext(page)',b)
+  self.assertIn('ks999_detailBottomOwnedByPage(page,c)',b)
+  self.assertNotIn('ks999_detailCurrentDetail(page)',b)
+  self.assertNotIn('ks999_detailBinding(',b)
+  update=part('void ks999_updateFollowBrowse(', 'void ks999_restoreFollowBrowse(')
+  self.assertIn('ks999_detailPageContext(page)',update)
+  self.assertIn('ks999_detailBarsForPage(page);',update)
+ def test_separate_preferences_and_priority(self):
+  self.assertIn('KS999CommentInputHiddenKey = @"com.ygxmm.ks999.hide_comment_input_bar"',C)
+  b=part('static void ks999_detailReconcileBar(', 'static void ks999_detailBarsForPage(')
+  self.assertIn('ks999_detailBarMode(YES,YES,ks999_isCommentInputHiddenEnabled()',b)
+  self.assertIn('ks999_isBottomBarTransparentEnabled(),exclusive)',b)
+  self.assertIn('BOOL hide=mode==KS999DetailBarHidden, clear=mode==KS999DetailBarTransparent',b)
+ def test_actual_component_not_proxy_service(self):
+  b=part('static KS999KwaiDetailBottom *ks999_detailBottomForInput(', 'static BOOL ks999_detailBarSame(')
+  self.assertIn('components.count>512',b)
+  self.assertIn('candidate.factoryContext!=page.factoryContext',b)
+  self.assertIn('candidate.fakeInputView!=input',b)
+  self.assertIn('if (match) return nil;',b)
+  self.assertNotRegex(S,r'\b(?:serviceBus|moduleManager|allServicesDict)\b|NSProxy\s*\*')
+ def test_three_background_layers_and_exclusive_hide(self):
+  for x in ('fake.contentBackgroundView','fake.underlineView','bg.subviews.count==1 && bg.subviews.firstObject==input','s.input!=input || s.fake!=fake','p.view!=targets[i]','p.parent!=[(UIView *)targets[i] superview]'):
+   self.assertIn(x,S)
+  self.assertNotIn('removeFromSuperview',S)
+  self.assertNotIn('deleteComment',S)
+ def test_foreign_value_yields_and_restore_only_applied(self):
+  for x in ('p.colorYielded=YES','p.hiddenYielded=YES','p.colorOwned && !p.colorYielded','p.hiddenOwned && !p.hiddenYielded','ks999_detailEqualColor(v.backgroundColor,UIColor.clearColor)','v.superview!=p.parent'):
+   self.assertIn(x,S)
+ def test_native_color_and_layout_are_different_events(self):
+  self.assertIn('ks999_updateDetailBottom(self, YES',H)
+  self.assertIn('ks999_updateDetailBottom(self, NO',H)
+  self.assertEqual(S.count('else if (nativeUpdate) ks999_detailPrepareNativeHidden(s);'),2)
+  self.assertEqual(S.count('@finally { ks999_detailBarNativeDepth--;s.updating=NO; }'),2)
+ def test_comment_and_voice_excluded(self):
+  for x in ('!c.commentPanelOpenning','!c.isShowingSlideCommentView','!fake.isCommentPanelScene','!fake.isVoiceInputState','[detail isInCommentVideoZoomingMode]'):
+   self.assertIn(x,S)
+ def test_restore_background_even_if_input_binding_changes(self):
+  b=part('static KS999DetailBarRestoreFacts ks999_detailBarRestoreFacts(', 'static void ks999_detailRestoreBar(')
+  self.assertIn('p.outerBackground ? c.backgroundView==v : c.backgroundView==s.background',b)
+  self.assertIn('BOOL inputBinding=context && c.backgroundView==s.background && c.fakeInputView==s.input &&',b)
+  self.assertIn('s.input && s.input.superview==s.background',b)
+  self.assertNotIn('c.fakeInputView==s.input',b.split('BOOL component=',1)[1].split(';',1)[0])
+  restore=part('static void ks999_detailRestoreProperties(', 'static void ks999_detailPrepareNativeHidden(')
+  self.assertNotIn('ks999_detailBarSame(s)',restore)
+  self.assertEqual(restore.count('ks999_detailCanRestoreBarProperty('),2)
+  self.assertIn('p.outerBackground || property,p.outerBackground',b)
+
+  b=part('static BOOL ks999_detailBarSame(', 'static void ks999_detailRestoreProperties(')
+  for x in ('s.context.containerVC==s.page','c.factoryContext==s.context','c.fakeInputView==s.input','c.backgroundView==s.input.superview','s.fake.superview==s.input','s.input.window==s.window'):
+   self.assertIn(x,b)
+ def test_existing_exit_and_refresh_reused(self):
+  self.assertIn('ks999_restoreFollowBrowse(self);',read('Hooks/KS999ViewportHooks.xm'))
+  self.assertIn('ks999_refreshFollowDetails();',read('Sources/KS999BottomBar.m'))
+  self.assertIn('ks999_detailPhotos.allObjects',S)
+  self.assertIn('ks999_detailBars.allObjects',S)
+if __name__=='__main__':unittest.main()

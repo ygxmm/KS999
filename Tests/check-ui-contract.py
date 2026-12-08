@@ -42,6 +42,13 @@ class UIContracts(unittest.TestCase):
             ('KS999KwaiLivePreview', 'viewDidDisappear:'),
             ('KS999KwaiLivePreviewV2Layout', 'layoutWithAnimation'),
             ('KS999KwaiFeaturedModelFilter', 'featuredFilter:'),
+            ('KS999KwaiFeaturedModelFilter', 'thanosFilter:'),
+            ('KS999KwaiFeaturedModelFilter', 'followSlideFilter:'),
+            ('KS999KwaiBasePageModel', 'updateModelOutput:'),
+            ('KS999KwaiBrowseAdListFilter', 'filterOutput:'),
+            ('KS999KwaiProfileAdModel', 'filterFeeds:'),
+            ('KS999KwaiFollowAdModel', 'validFeedsWithObjects:'),
+            ('KS999KwaiLocalAdModel', 'validFeedsWithObjects:'),
             ('KS999KwaiCubeBox','p_finishedSwitchVCTransitionWithSelectedIndex:'),
             ('KS999KwaiCubeRootAppearance','viewDidAppear:'),
             ('KS999KwaiCubeRootAppearance','viewDidLayoutSubviews'),
@@ -58,6 +65,14 @@ class UIContracts(unittest.TestCase):
             ('KS999KwaiLocalLife','uiManagerDidPerformMounting:'),
             ('KS999KwaiLocalLife','viewDidLayoutSubviews'),
             ('KS999KwaiVideoBrowse','viewDidLayoutSubviews'),
+            ('KS999KwaiVideoBrowse','viewDidDisappear:'),
+            ('KS999KwaiPhotoComponent','_resetComponentFrameForSimplifyAdaption'),
+            ('KS999KwaiFollowPhotoHelper','photoLayoutConfigWith:andViewModel:'),
+            ('KS999KwaiDetailBottom','_updateContentSubViewsWithFeed:'),
+            ('KS999KwaiDetailBottom','layoutContentView'),
+            ('KS999KwaiCommentInputContainer','layoutSubviews'),
+            ('KS999KwaiCommentInput','layoutSubviews'),
+            ('KS999KwaiCommentInput','refreshBackgroundAndSeparatorColorsForTraitCollection:isVideoDarkStyle:'),
             ('KS999KwaiFeaturedDetail','viewDidLayoutSubviews'),
             ('KS999KwaiVideoTable','scrollViewDidEndDragging:willDecelerate:'),
             ('KS999KwaiVideoTable','scrollViewDidEndDecelerating:'),
@@ -154,7 +169,7 @@ class UIContracts(unittest.TestCase):
         self.assertNotIn('setContentOffset', C)
 
     def test_settings_viewport_has_one_layout_owner(self):
-        self.assertRegex(C, r'initWithArrangedSubviews:@\[\s*heading, self\.splashCell, self\.bottomBarCell, self\.featuredAdFilterCell\s*\]')
+        self.assertRegex(C, r'initWithArrangedSubviews:@\[\s*heading, self\.splashCell, self\.bottomBarCell, self\.featuredAdFilterCell, self\.commentInputHiddenCell\s*\]')
         self.assertIn('group.axis = UILayoutConstraintAxisVertical;', C)
         for old in ('UITableViewDataSource', 'UITableViewDelegate', 'UITableViewStylePlain',
                     'viewForHeaderInSection:', 'cellForRowAtIndexPath:', 'estimatedSectionHeaderHeight',
@@ -165,8 +180,8 @@ class UIContracts(unittest.TestCase):
             self.assertIn(f'[self.{cell}.heightAnchor constraintEqualToConstant:self.{height}]', C)
             self.assertIn(f'{cell}.rightSwitch.accessibilityLabel', C)
 
-    def test_three_persisted_function_rows_share_one_native_card(self):
-        self.assertEqual(C.count('ks999_makeNativeSettingCell('), 3)
+    def test_four_persisted_function_rows_share_one_native_card(self):
+        self.assertEqual(C.count('ks999_makeNativeSettingCell('), 4)
         self.assertIn('splashCell.delegate = page;', C)
         self.assertIn('bottomBarCell.delegate = page;', C)
         self.assertIn('splashItem.currentValue = @(ks999_isSplashAdRemovalEnabled());', C)
@@ -177,11 +192,15 @@ class UIContracts(unittest.TestCase):
         self.assertIn('bottomBarItem.firstInCard = NO;', C)
         self.assertIn('bottomBarItem.lastInCard = NO;', C)
         self.assertIn('bottomBarItem.cardShowsSeparator = YES;', C)
-        self.assertIn('featuredAdFilterItem.lastInCard = YES;', C)
-        self.assertIn('featuredAdFilterItem.cardShowsSeparator = NO;', C)
+        self.assertIn('featuredAdFilterItem.lastInCard = NO;', C)
+        self.assertIn('featuredAdFilterItem.cardShowsSeparator = YES;', C)
+        self.assertIn('commentInputHiddenItem.lastInCard = YES;', C)
+        self.assertIn('commentInputHiddenItem.cardShowsSeparator = NO;', C)
         opening = C.split('void ks999_openSettings(', 1)[1]
-        self.assertLess(opening.index('if (!splashCell.rightSwitch || !bottomBarCell.rightSwitch || !featuredAdFilterCell.rightSwitch ||'),
-                        opening.index('[navigation pushViewController:page animated:YES];'))
+        for row in ('splash','bottomBar','featuredAdFilter','commentInputHidden'):
+            self.assertLess(opening.index(f'ks999_validNativeSwitchCell({row}Cell, {row}Item)'),
+                            opening.index('[navigation pushViewController:page animated:YES];'))
+        self.assertIn('cell.baseSettingItem == item && [cell.rightSwitch isKindOfClass:UISwitch.class]', C)
         self.assertIn('sender != cell.rightSwitch', C)
         self.assertIn('cell == self.splashCell && [item.settingKey isEqualToString:KS999SplashAdRemovalKey]', C)
         self.assertIn('cell == self.bottomBarCell && [item.settingKey isEqualToString:KS999BottomBarTransparentKey]', C)

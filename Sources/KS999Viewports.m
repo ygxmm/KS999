@@ -3,6 +3,7 @@
 #import "KS999ViewportPolicy.h"
 #import "KS999Config.h"
 #import "KS999LivePreview.h"
+#import "KS999FollowDetail.h"
 #import "KS999LivePreviewPolicy.h"
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
@@ -655,6 +656,7 @@ static BOOL ks999_legacyFeedReady(KS999KwaiSlideBrowse *owner, UIScrollView *tab
 
 // 卡片可能晚挂载；在本次布局提交前复用原视口写入者，不另存卡片引用。
 void ks999_requestFeaturedMediaUpdate(UIViewController *detail) {
+    ks999_updateFollowDetail(detail);
     ks999_finishFeaturedViewportLayout(detail);
 }
 

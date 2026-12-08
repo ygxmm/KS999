@@ -1,0 +1,81 @@
+#import "KS999FollowDetail.h"
+#import <objc/runtime.h>
+#include <string.h>
+
+%group KS999FollowDetailMedia
+%hook KS999KwaiPhotoComponent
+- (void)_resetComponentFrameForSimplifyAdaption {
+    ks999_runFollowPhotoLayout(self, ^{ %orig; });
+}
+%end
+%hook KS999KwaiFollowPhotoHelper
++ (id)photoLayoutConfigWith:(id)config andViewModel:(id)viewModel {
+    return ks999_buildFollowPhotoConfig(config, viewModel, ^id { return %orig(config, viewModel); });
+}
+%end
+%hook KS999KwaiDetailBottom
+- (void)_updateContentSubViewsWithFeed:(id)feed {
+    ks999_updateDetailBottom(self, YES, ^{ %orig(feed); });
+}
+- (void)layoutContentView {
+    ks999_updateDetailBottom(self, NO, ^{ %orig; });
+}
+%end
+%hook KS999KwaiCommentInputContainer
+- (void)layoutSubviews {
+    ks999_updateDetailInput(self, NO, ^{ %orig; });
+}
+%end
+%hook KS999KwaiCommentInput
+- (void)layoutSubviews {
+    ks999_updateDetailInput(self, NO, ^{ %orig; });
+}
+- (void)refreshBackgroundAndSeparatorColorsForTraitCollection:(UITraitCollection *)traits isVideoDarkStyle:(BOOL)dark {
+    ks999_updateDetailInput(self, YES, ^{ %orig(traits, dark); });
+}
+%end
+%end
+
+static BOOL ks999_followMethod(Method method, unsigned count, const char *result) {
+    if (!method || method_getNumberOfArguments(method) != count) return NO;
+    char type[128] = {0};
+    method_getReturnType(method, type, sizeof(type));
+    if (strcmp(type, result) != 0) return NO;
+    for (unsigned index = 2; index < count; index++) {
+        method_getArgumentType(method, index, type, sizeof(type));
+        if (strcmp(type, "@") != 0) return NO;
+    }
+    return YES;
+}
+BOOL ks999_installFollowDetailHooks(void) {
+    static BOOL installed;
+    if (installed) return YES;
+    Class photo = objc_lookUpClass("KSTabBarFeedPhotoComponent");
+    Class helper = objc_lookUpClass("KSSlideFeedPhotoLayoutHelper");
+    Class bottom = objc_lookUpClass("KSGRMBottomViewComponent");
+    Class fake = objc_lookUpClass("KSTabCommentFakeInputView");
+    Class container = objc_lookUpClass("KSCommentFakeInputViewContainer");
+    Class input = objc_lookUpClass("KSSlideFeedPhotoLayoutConfig");
+    Method refresh = class_getInstanceMethod(fake, @selector(refreshBackgroundAndSeparatorColorsForTraitCollection:isVideoDarkStyle:));
+    char arg[64]={0},ret[64]={0};
+    if (!refresh || method_getNumberOfArguments(refresh)!=4) return NO;
+    method_getReturnType(refresh,ret,sizeof(ret));
+    method_getArgumentType(refresh,2,arg,sizeof(arg));
+    if (strcmp(ret,@encode(void)) || strcmp(arg,@encode(id))) return NO;
+    method_getArgumentType(refresh,3,arg,sizeof(arg));
+    if (strcmp(arg,@encode(BOOL))) return NO;
+    if (!photo || !helper || !bottom || !input || !fake || !container ||
+        !ks999_followMethod(class_getInstanceMethod(photo, @selector(_resetComponentFrameForSimplifyAdaption)), 2, @encode(void)) ||
+        !ks999_followMethod(class_getClassMethod(helper, @selector(photoLayoutConfigWith:andViewModel:)), 4, @encode(id)) ||
+        !ks999_followMethod(class_getInstanceMethod(bottom, @selector(_updateContentSubViewsWithFeed:)), 3, @encode(void)) ||
+        !ks999_followMethod(class_getInstanceMethod(bottom, @selector(layoutContentView)), 2, @encode(void)) ||
+        !ks999_followMethod(class_getInstanceMethod(container, @selector(layoutSubviews)), 2, @encode(void)) ||
+        !ks999_followMethod(class_getInstanceMethod(fake, @selector(layoutSubviews)), 2, @encode(void)) ||
+        !class_getInstanceMethod(input, @selector(setFeedBottomBarHeight:)) ||
+        !class_getInstanceMethod(bottom, @selector(backgroundView))) return NO;
+    %init(KS999FollowDetailMedia, KS999KwaiPhotoComponent = photo,
+        KS999KwaiFollowPhotoHelper = helper, KS999KwaiDetailBottom = bottom,
+        KS999KwaiCommentInputContainer = container, KS999KwaiCommentInput = fake);
+    installed = YES;
+    return YES;
+}

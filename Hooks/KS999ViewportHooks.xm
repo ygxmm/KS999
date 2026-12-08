@@ -1,10 +1,12 @@
 #import <objc/runtime.h>
 #import "KS999Viewports.h"
 #import "KS999BottomBar.h"
+#import "KS999FollowDetail.h"
 
 static void ks999_requestViewportForScroll(UIScrollView *scroll) {
     for (UIResponder *r = scroll.nextResponder; r; r = r.nextResponder) {
         if (![r isKindOfClass:UIViewController.class]) continue;
+        ks999_updateFollowBrowse((UIViewController *)r);
         ks999_requestViewportForController((UIViewController *)r);
         return;
     }
@@ -95,7 +97,13 @@ static void ks999_requestViewportForScroll(UIScrollView *scroll) {
         ks999_finishFeaturedViewportLayout(self);
     } else if ([self isKindOfClass:objc_lookUpClass("KSGRFriendsSlideViewController")]) {
         ks999_requestViewportForController(self);
+    } else {
+        ks999_updateFollowBrowse(self);
     }
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    ks999_restoreFollowBrowse(self);
 }
 %end
 %hook KS999KwaiVideoTable
@@ -208,6 +216,7 @@ BOOL ks999_installViewportHooks(void) {
         Class browse = objc_lookUpClass("KSGRTabBarBrowseViewController");
         Class table = objc_lookUpClass("KSGRBrowseTableView");
         if (browse && table && class_getInstanceMethod(browse, @selector(viewDidLayoutSubviews)) &&
+            class_getInstanceMethod(browse, @selector(viewDidDisappear:)) &&
             class_getInstanceMethod(table, @selector(scrollViewDidEndDragging:willDecelerate:)) &&
             class_getInstanceMethod(table, @selector(scrollViewDidEndDecelerating:)) &&
             class_getInstanceMethod(table, @selector(scrollViewDidEndScrollingAnimation:))) {

@@ -1,0 +1,600 @@
+#import "KS999FollowDetail.h"
+#import "KS999DetailCanvasPolicy.h"
+#import "KS999DetailPresentationPolicy.h"
+#import "KS999Config.h"
+#import <objc/runtime.h>
+
+// 兼容既有接线函数名；旧Follow专用实现已移出Sources，只保留这一位写入协调者。
+static char ks999_detailMediaKey, ks999_detailBarKey, ks999_detailRejectedKey;
+static NSHashTable *ks999_detailPages, *ks999_detailPhotos, *ks999_detailBars;
+static __weak id ks999_detailRestoring;
+static NSUInteger ks999_detailBarNativeDepth;
+
+@interface KS999DetailBinding : NSObject
+@property (nonatomic, weak) KS999KwaiFollowBrowse *page;
+@property (nonatomic, weak) KS999KwaiDetailContext *context;
+@property (nonatomic, weak) KS999KwaiFollowDetail *detail;
+@property (nonatomic, weak) KS999KwaiPhotoComponent *photo;
+@property (nonatomic, weak) KS999KwaiSlideLayout *config;
+@property (nonatomic, weak) id model;
+@property (nonatomic, weak) id feed;
+@property (nonatomic, weak) KS999KwaiFeaturedCell *cell;
+@property (nonatomic, weak) UIScrollView *table;
+@property (nonatomic, weak) UIView *host;
+@property (nonatomic, weak) UIView *media;
+@property (nonatomic, weak) UIView *player;
+@property (nonatomic, weak) UIView *pagesView;
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic) CGSize fullSize;
+@property (nonatomic) double bottom;
+@end
+@implementation KS999DetailBinding
+@end
+@interface KS999DetailMediaState : NSObject
+@property (nonatomic, strong) KS999DetailBinding *binding;
+@property (nonatomic, weak) id info;
+@property (nonatomic, copy) NSArray *controls;
+@property (nonatomic) CGRect pagesFrame;
+@property (nonatomic) CGRect photoFrame, mediaFrame, playerFrame;
+@property (nonatomic) CGAffineTransform mediaTransform, playerTransform;
+@end
+@implementation KS999DetailMediaState
+@end
+@interface KS999DetailScope : NSObject
+@property (nonatomic, strong) KS999DetailBinding *binding;
+@property (nonatomic) bool consumed;
+@property (nonatomic) BOOL normalized;
+@end
+@implementation KS999DetailScope
+@end
+static KS999DetailScope *ks999_detailScope;
+
+static BOOL ks999_detailClass(id value, const char *name) {
+    Class cls = objc_lookUpClass(name);
+    return cls && value && [value isKindOfClass:cls];
+}
+static BOOL ks999_detailSize(CGSize a, CGSize b) {
+    return ks999_detailCanvasNear(a.width,b.width) && ks999_detailCanvasNear(a.height,b.height);
+}
+static BOOL ks999_detailRect(CGRect a, CGRect b) {
+    return ks999_detailSize(a.size,b.size) && ks999_detailCanvasNear(a.origin.x,b.origin.x) &&
+        ks999_detailCanvasNear(a.origin.y,b.origin.y);
+}
+static void ks999_detailTrackPage(KS999KwaiFollowBrowse *page) {
+    if (!ks999_detailPages) ks999_detailPages=[NSHashTable weakObjectsHashTable];
+    [ks999_detailPages addObject:page];
+}
+static KS999KwaiFollowBrowse *ks999_detailPage(UIView *view) {
+    for (UIResponder *r=view; r; r=r.nextResponder)
+        if (ks999_detailClass(r,"KSGRTabBarBrowseViewController")) return (id)r;
+    return nil;
+}
+static BOOL ks999_detailPageContext(KS999KwaiFollowBrowse *page) {
+    if (!ks999_detailClass(page,"KSGRTabBarBrowseViewController") ||
+        page.navigationController.topViewController!=page || page.presentedViewController ||
+        page.navigationController.presentedViewController || page.updatingBrowseLayout) return NO;
+    KS999KwaiDetailContext *ctx=page.factoryContext;
+    KS999KwaiDetailComponentManager *manager=page.componentManager;
+    if (!ks999_detailClass(ctx,"KSGrootComponentInitiateContext") || ctx.containerVC!=page ||
+        ctx.layoutConfig!=page.layoutConfig || !ks999_detailClass(manager,"KSGRComponentManager") ||
+        manager.context!=ctx || manager.delegate!=page || page.containerFactory.factoryContext!=ctx) return NO;
+    UIView *root=page.viewIfLoaded; UIWindow *window=root.window; UIScrollView *table=page.tableView;
+    return window && !root.hidden && root.alpha>.01 && root.bounds.size.width>2 && root.bounds.size.height>2 &&
+        ks999_detailSize(root.bounds.size,window.bounds.size) &&
+        ks999_detailClass(table,"KSGRBrowseTableView") && table.window==window &&
+        [table isDescendantOfView:root] && ks999_detailSize(table.bounds.size,root.bounds.size) &&
+        CGAffineTransformIsIdentity(root.transform) && CGAffineTransformIsIdentity(table.transform) &&
+        ks999_detailClass(page.layoutConfig,"KSSlideBrowseLayoutConfig") &&
+        ks999_detailSize(page.layoutConfig.browseVCSize,root.bounds.size);
+}
+static BOOL ks999_detailPageReady(KS999KwaiFollowBrowse *page) {
+    return ks999_detailPageContext(page) && !page.usesResizableBrowseLayout &&
+        page.viewIfLoaded.bounds.size.height>page.viewIfLoaded.bounds.size.width &&
+        !page.layoutConfig.padSolidBottomBar;
+}
+static BOOL ks999_detailOrdinaryMedia(KS999KwaiPhotoComponent *photo, UIView *media) {
+    KS999KwaiVideoFeed *feed=photo.feed;
+    if (!ks999_detailClass(feed,"KSFeed") || feed.isPanoramicVideo || [feed kIsAd]) return NO;
+    UIView *pages=photo.photoPagesView;
+    BOOL album=(feed.isImage || feed.isLivePhoto) &&
+        ks999_detailClass(pages,"KSThanosPagesView") && pages.window==media.window &&
+        [pages isDescendantOfView:media];
+    return (feed.isVideo || feed.isImage || feed.isLivePhoto || album) &&
+        !feed.isPanoramicVideo && ![feed kIsAd];
+}
+static KS999DetailBinding *ks999_detailBinding(KS999KwaiPhotoComponent *photo) {
+    if (!NSThread.isMainThread || !ks999_detailClass(photo,"KSTabBarFeedPhotoComponent")) return nil;
+    KS999KwaiFollowDetail *detail=(id)photo.feedDetailViewController;
+    if (!ks999_detailClass(detail,"KSTabBarNewSlideFeedViewController") || detail.photoComponent!=photo ||
+        detail.updatingContentLayout || detail.isInZoomInCleanScreenMode || [detail isVideoZoomingModeUsed] ||
+        [detail isInCommentVideoZoomingMode] || detail.presentedViewController ||
+        [photo useDuoContentLayout] || [photo useAdPhotoLayout] || [photo useProfileStateLayout]) return nil;
+    UIView *host=detail.viewIfLoaded; KS999KwaiFeaturedCell *cell=(id)host.superview;
+    UIScrollView *table=(id)cell.superview; KS999KwaiFollowBrowse *page=ks999_detailPage(table);
+    if (!ks999_detailPageReady(page) || page.tableView!=table || detail.parentViewController!=page ||
+        !ks999_detailClass(host,"KSSlideEventInterceptView") || !ks999_detailClass(cell,"KSTBrowseTableViewCell") ||
+        !ks999_detailClass(cell.grootViewItem,"KSGRTabBarFeedDetailViewItem") ||
+        [cell.grootViewItem viewController]!=detail || [cell.grootViewItem layoutConfig]!=page.layoutConfig ||
+        detail.layoutConfig!=page.layoutConfig) return nil;
+    NSArray *cells=[table cellsOnTableView];
+    if (![cells isKindOfClass:NSArray.class] || ![cells containsObject:cell]) return nil;
+    unsigned matches=0; unsigned long long index=((KS999KwaiFeaturedTable *)table).currentIndex;
+    for (KS999KwaiFeaturedCell *c in cells)
+        if (ks999_detailClass(c,"KSTBrowseTableViewCell") && c.superview==table && c.index==index) matches++;
+    UIView *media=[photo view], *player=photo.playerView;
+    if (matches!=1 || cell.index!=index || !media || media.superview!=host ||
+        !ks999_detailOrdinaryMedia(photo,media) || [photo viewModel]!=detail.viewModel ||
+        [detail.viewModel feed]!=photo.feed || !ks999_detailClass(detail.viewModel,"KSFeedViewModel") ||
+        host.window!=page.viewIfLoaded.window || media.window!=host.window ||
+        !ks999_detailSize(host.bounds.size,table.bounds.size)) return nil;
+    CGRect rect=[host convertRect:host.bounds toView:table];
+    if (!ks999_detailCanvasNear(rect.origin.x,table.bounds.origin.x) ||
+        !ks999_detailCanvasNear(rect.origin.y,table.bounds.origin.y)) return nil;
+    if (player && (![player isDescendantOfView:media] || player.window!=host.window)) return nil;
+    KS999DetailBinding *b=[KS999DetailBinding new];
+    b.page=page;b.context=page.factoryContext;b.detail=detail;b.photo=photo;b.config=page.layoutConfig;
+    b.model=detail.viewModel;b.feed=photo.feed;b.cell=cell;b.table=table;b.host=host;b.media=media;
+    b.player=player;b.pagesView=[photo photoPagesView];b.window=host.window;
+    b.fullSize=host.bounds.size;b.bottom=page.layoutConfig.bottomTabBarHeight;
+    ks999_detailTrackPage(page);return b;
+}
+
+// 控件仅作只读快照；不恢复frame或把UI冻结成旧数据。
+@interface KS999DetailControlGeometry : NSObject
+@property (nonatomic, weak) UIView *view;
+@property (nonatomic, weak) UIView *parent;
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic) CGRect frame, bounds, windowFrame;
+@property (nonatomic) CGAffineTransform transform;
+@end
+@implementation KS999DetailControlGeometry
+@end
+static NSArray *ks999_detailControls(KS999DetailBinding *b) {
+    NSMutableArray *result=[NSMutableArray array];
+    NSMutableArray *views=[NSMutableArray arrayWithArray:b.host.subviews];
+    // 媒体子树里的文字/按钮也核屏幕坐标，但不把图像/视频/图集表面当UI冻结。
+    NSMutableArray *pending=[NSMutableArray arrayWithArray:b.host.subviews];
+    NSUInteger inspected=0;
+    while (pending.count && inspected++<512) {
+        UIView *node=pending.lastObject;[pending removeLastObject];
+        if (([node isKindOfClass:UILabel.class] || [node isKindOfClass:UIControl.class]) &&
+            ![views containsObject:node]) [views addObject:node];
+        [pending addObjectsFromArray:node.subviews];
+    }
+    if (pending.count) return nil;
+    // 媒体视图之外的文案/操作区，加上组件明确暴露的内部控件。
+    for (NSString *name in @[@"pictureIcon",@"enterVerticalModeIcon",@"backButton",@"bottomControlView"]) {
+        SEL s=NSSelectorFromString(name);
+        Method m=class_getInstanceMethod(object_getClass(b.photo),s);
+        if (!m || method_getNumberOfArguments(m)!=2) continue;
+        char type[32]={0};method_getReturnType(m,type,sizeof(type));
+        if (type[0]!='@') continue;
+        id view=((id(*)(id,SEL))method_getImplementation(m))(b.photo,s);
+        if ([view isKindOfClass:UIView.class] && view!=b.media && ![views containsObject:view]) [views addObject:view];
+    }
+    if (views.count>100) return nil;
+    for (UIView *v in views) {
+        if (v==b.media || v==b.player || v==b.pagesView) continue;
+        KS999DetailControlGeometry *g=[KS999DetailControlGeometry new];
+        if (!v.window) continue;
+        if (v.window!=b.window) return nil;
+        g.view=v;g.parent=v.superview;g.window=b.window;g.frame=v.frame;g.bounds=v.bounds;
+        g.windowFrame=[v convertRect:v.bounds toView:b.window];g.transform=v.transform;[result addObject:g];
+    }
+    return result;
+}
+static BOOL ks999_detailControlsEqual(NSArray *controls) {
+    if (!controls) return NO;
+    for (KS999DetailControlGeometry *g in controls)
+        if (!g.view || !g.window || g.view.window!=g.window || g.view.superview!=g.parent ||
+            !ks999_detailRect(g.view.frame,g.frame) || !ks999_detailRect(g.view.bounds,g.bounds) ||
+            !ks999_detailRect([g.view convertRect:g.view.bounds toView:g.window],g.windowFrame) ||
+            !CGAffineTransformEqualToTransform(g.view.transform,g.transform)) return NO;
+    return YES;
+}
+static BOOL ks999_detailSame(KS999DetailBinding *b) {
+    return b && b.page && b.context && b.detail && b.photo && b.config && b.model && b.feed && b.host &&
+        b.cell && b.table && b.media && b.window && b.page.factoryContext==b.context &&
+        b.context.containerVC==b.page && b.context.layoutConfig==b.config && b.page.layoutConfig==b.config &&
+        b.page.tableView==b.table && b.detail.parentViewController==b.page && b.detail.layoutConfig==b.config &&
+        b.detail.photoComponent==b.photo && b.photo.feedDetailViewController==b.detail &&
+        b.detail.viewModel==b.model && [b.photo viewModel]==b.model && [b.model feed]==b.feed &&
+        b.photo.feed==b.feed && [b.photo view]==b.media && b.detail.viewIfLoaded==b.host &&
+        b.host.superview==b.cell && b.cell.superview==b.table &&
+        ks999_detailClass(b.cell.grootViewItem,"KSGRTabBarFeedDetailViewItem") &&
+        [b.cell.grootViewItem viewController]==b.detail && [b.cell.grootViewItem layoutConfig]==b.config &&
+        b.media.superview==b.host && b.photo.playerView==b.player && b.photo.photoPagesView==b.pagesView &&
+        (!b.player || [b.player isDescendantOfView:b.media]) &&
+        (!b.pagesView || [b.pagesView isDescendantOfView:b.media]) &&
+        (!b.host.window || b.host.window==b.window);
+}
+static BOOL ks999_detailOwnsMedia(KS999DetailMediaState *s) {
+    KS999DetailBinding *b=s.binding;
+    return s && ks999_detailSame(b) && b.photo.photoLayoutInfo==s.info &&
+        ks999_detailSize(b.photo.photoLayoutInfo.viewportContainerSize,b.fullSize) &&
+        ks999_detailRect(b.photo.photoLayoutInfo.photoComponentFrame,s.photoFrame) &&
+        ks999_detailRect(b.media.frame,s.mediaFrame) &&
+        (!b.player || ks999_detailRect(b.player.frame,s.playerFrame)) &&
+        (!b.pagesView || ks999_detailRect(b.pagesView.frame,s.pagesFrame)) &&
+        CGAffineTransformEqualToTransform(b.media.transform,s.mediaTransform) &&
+        (!b.player || CGAffineTransformEqualToTransform(b.player.transform,s.playerTransform));
+}
+static void ks999_detailNativeReset(KS999KwaiPhotoComponent *photo) {
+    id previous=ks999_detailRestoring;ks999_detailRestoring=photo;
+    @try { [photo resetComponentFrame]; } @finally { ks999_detailRestoring=previous; }
+}
+static void ks999_detailRestoreMedia(KS999KwaiPhotoComponent *photo) {
+    KS999DetailMediaState *s=objc_getAssociatedObject(photo,&ks999_detailMediaKey);
+    if (!s) return;
+    BOOL restore=ks999_detailOwnsMedia(s);
+    objc_setAssociatedObject(photo,&ks999_detailMediaKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [ks999_detailPhotos removeObject:photo];
+    if (restore) ks999_detailNativeReset(photo);
+}
+void ks999_runFollowPhotoLayout(id value, dispatch_block_t nativeLayout) {
+    if (!NSThread.isMainThread) { nativeLayout();return; }
+    KS999DetailBinding *b=ks999_isBottomBarTransparentEnabled() && value!=ks999_detailRestoring ?
+        ks999_detailBinding(value):nil;
+    KS999DetailBinding *rejected=objc_getAssociatedObject(value,&ks999_detailRejectedKey);
+    if (rejected && ks999_detailSame(rejected) && b && ks999_detailSize(rejected.fullSize,b.fullSize)) b=nil;
+    NSArray *controls=b?ks999_detailControls(b):nil;
+    KS999DetailScope *previous=ks999_detailScope,*scope=b && controls?[KS999DetailScope new]:nil;
+    scope.binding=b;ks999_detailScope=scope;
+    @try { nativeLayout(); } @finally { ks999_detailScope=previous; }
+    objc_setAssociatedObject(value,&ks999_detailMediaKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [ks999_detailPhotos removeObject:value];
+    if (!scope.normalized || !ks999_detailSame(b)) return;
+    if (!ks999_detailControlsEqual(controls)) {
+        // 本次媒体事务牵动控件则走原生重算撤回，不把UI挪回或强行写frame。
+        objc_setAssociatedObject(value,&ks999_detailRejectedKey,b,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ks999_detailNativeReset(value);return;
+    }
+    if (!ks999_detailSize(b.photo.photoLayoutInfo.viewportContainerSize,b.fullSize)) return;
+    KS999DetailMediaState *s=[KS999DetailMediaState new];s.binding=b;s.info=b.photo.photoLayoutInfo;
+    s.photoFrame=b.photo.photoLayoutInfo.photoComponentFrame;s.mediaFrame=b.media.frame;
+    s.playerFrame=b.player?b.player.frame:CGRectZero;s.pagesFrame=b.pagesView?b.pagesView.frame:CGRectZero;
+    s.mediaTransform=b.media.transform;s.playerTransform=b.player?b.player.transform:CGAffineTransformIdentity;
+    s.controls=controls;
+    objc_setAssociatedObject(value,&ks999_detailMediaKey,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!ks999_detailPhotos) ks999_detailPhotos=[NSHashTable weakObjectsHashTable];
+    [ks999_detailPhotos addObject:value];
+}
+id ks999_buildFollowPhotoConfig(id config,id model,id (^nativeBuilder)(void)) {
+    KS999DetailScope *scope=NSThread.isMainThread?ks999_detailScope:nil;
+    KS999DetailBinding *b=scope.binding;
+    bool consumed=scope.consumed;
+    BOOL take=ks999_detailCanvasTakeInput(&consumed,b && config==b.config && model==b.model);
+    if (take) scope.consumed=consumed;
+    id result=nativeBuilder();
+    if (!take || !ks999_detailClass(result,"KSSlideFeedPhotoLayoutConfig") || !ks999_detailSame(b)) return result;
+    KS999KwaiFollowMediaInput *input=result;
+    KS999DetailCanvasFacts f={ks999_isBottomBarTransparentEnabled(),NSThread.isMainThread,
+        ks999_detailPageReady(b.page),ks999_detailOrdinaryMedia(b.photo,b.media),
+        input.isTransparentBottomBar,input.isFullScreenPhone,b.fullSize.width,b.fullSize.height,
+        input.slideVCSize.width,input.slideVCSize.height,b.bottom,input.feedBottomBarHeight};
+    if (ks999_detailCanvasCanNormalize(f)) {
+        // 仅此媒体工厂临时输入；原生playerSize/比例/文字布局/其它控件计算全部原样。
+        input.feedBottomBarHeight=0;scope.normalized=YES;
+    }
+    return result;
+}
+
+// 单一底部表现状态；隐藏优先于透明，两偏好互不写入。
+@interface KS999DetailBarProperty : NSObject
+@property (nonatomic, weak) UIView *view;
+@property (nonatomic, weak) UIView *parent;
+@property (nonatomic, strong) UIColor *nativeColor;
+@property (nonatomic) BOOL nativeHidden, colorOwned, hiddenOwned, colorYielded, hiddenYielded;
+@property (nonatomic) BOOL outerBackground;
+@end
+@implementation KS999DetailBarProperty
+@end
+@interface KS999DetailBarState : NSObject
+@property (nonatomic, weak) KS999KwaiDetailBottom *component;
+@property (nonatomic, weak) KS999KwaiFollowBrowse *page;
+@property (nonatomic, weak) KS999KwaiDetailContext *context;
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic, weak) UIView *input;
+@property (nonatomic, weak) UIView *fake;
+@property (nonatomic, weak) UIView *background;
+@property (nonatomic, copy) NSArray<KS999DetailBarProperty *> *properties;
+@property (nonatomic) BOOL updating;
+@end
+@implementation KS999DetailBarState
+@end
+static char ks999_detailInputOwnerKey;
+static BOOL ks999_detailEqualColor(UIColor *a,UIColor *b) { return a==b || [a isEqual:b]; }
+static KS999KwaiDetailBottom *ks999_detailBottomForInput(UIView *input) {
+    KS999DetailBarState *saved=objc_getAssociatedObject(input,&ks999_detailInputOwnerKey);
+    KS999KwaiFollowBrowse *page=ks999_detailPage(input);
+    if (!page || !ks999_detailPageContext(page)) return nil;
+    if (saved.component && saved.context==page.factoryContext && saved.component.fakeInputView==input &&
+        saved.component.backgroundView==input.superview) return saved.component;
+    id direct=page.containerFactory.bottomViewComponent;
+    if (ks999_detailClass(direct,"KSGRMBottomViewComponent") && [direct fakeInputView]==input) return direct;
+    // Milano组件表可有141项；只读真实NSArray、具体类型及双向context，不经NSProxy服务转发。
+    NSArray *components=page.componentManager.components;
+    if (![components isKindOfClass:NSArray.class] || components.count>512) return nil;
+    KS999KwaiDetailBottom *match=nil;
+    for (id c in components) {
+        if (!ks999_detailClass(c,"KSGRMBottomViewComponent")) continue;
+        KS999KwaiDetailBottom *candidate=c;
+        if (candidate.factoryContext!=page.factoryContext || candidate.fakeInputView!=input ||
+            candidate.backgroundView!=input.superview) continue;
+        if (match) return nil;
+        match=candidate;
+    }
+    return match;
+}
+static BOOL ks999_detailBottomOwnedByPage(KS999KwaiFollowBrowse *page, KS999KwaiDetailBottom *component) {
+    if (!ks999_detailPageContext(page) || !ks999_detailClass(component,"KSGRMBottomViewComponent") ||
+        component.factoryContext!=page.factoryContext) return NO;
+    if (page.containerFactory.bottomViewComponent==component) return YES;
+    NSArray *components=page.componentManager.components;
+    if (![components isKindOfClass:NSArray.class] || components.count>512) return NO;
+    unsigned matches=0;
+    for (id c in components)
+        if (c==component && ks999_detailClass(c,"KSGRMBottomViewComponent") &&
+            [(KS999KwaiDetailBottom *)c factoryContext]==page.factoryContext) matches++;
+    return matches==1;
+}
+static BOOL ks999_detailBarSame(KS999DetailBarState *s) {
+    KS999KwaiDetailBottom *c=s.component;
+    return s && c && s.page && s.context && s.window && s.input && s.fake &&
+        s.page.factoryContext==s.context && s.context.containerVC==s.page && c.factoryContext==s.context &&
+        c.backgroundView==s.background && c.fakeInputView==s.input && c.backgroundView==s.input.superview &&
+        ((KS999KwaiCommentInputContainer *)s.input).fakeView==s.fake && s.fake.superview==s.input &&
+        [s.input isDescendantOfView:s.page.viewIfLoaded] && (!s.input.window || s.input.window==s.window);
+}
+static KS999DetailBarRestoreFacts ks999_detailBarRestoreFacts(KS999DetailBarState *s,
+        KS999DetailBarProperty *p, BOOL valueOwned) {
+    KS999KwaiDetailBottom *c=s.component;
+    UIView *v=p.view;
+    BOOL context=s.page && s.context && c && s.page.factoryContext==s.context &&
+        s.context.containerVC==s.page && c.factoryContext==s.context;
+    BOOL component=context && (p.outerBackground ? c.backgroundView==v : c.backgroundView==s.background);
+    BOOL inputBinding=context && c.backgroundView==s.background && c.fakeInputView==s.input &&
+        s.input && s.input.superview==s.background &&
+        ks999_detailClass(s.input,"KSCommentFakeInputViewContainer") &&
+        ((KS999KwaiCommentInputContainer *)s.input).fakeView==s.fake && s.fake && s.fake.superview==s.input;
+    BOOL property=inputBinding && (v==s.input || v==s.fake ||
+        v==((KS999KwaiCommentInput *)s.fake).contentBackgroundView ||
+        v==((KS999KwaiCommentInput *)s.fake).underlineView);
+    BOOL sameWindow=s.window && (!v.window || v.window==s.window);
+    return (KS999DetailBarRestoreFacts){context,component,v && v.superview==p.parent,sameWindow,
+        valueOwned,p.outerBackground || property,p.outerBackground};
+}
+static void ks999_detailRestoreProperties(KS999DetailBarState *s) {
+    if (!s) return;
+    for (KS999DetailBarProperty *p in s.properties) {
+        UIView *v=p.view;
+        if (!v) continue;
+        BOOL ownColor=p.colorOwned && !p.colorYielded &&
+            ks999_detailEqualColor(v.backgroundColor,UIColor.clearColor);
+        KS999DetailBarRestoreFacts colorFacts=ks999_detailBarRestoreFacts(s,p,ownColor);
+        if (p.colorOwned && ks999_detailCanRestoreBarProperty(colorFacts)) v.backgroundColor=p.nativeColor;
+        BOOL ownHidden=p.hiddenOwned && !p.hiddenYielded && v.hidden;
+        KS999DetailBarRestoreFacts hiddenFacts=ks999_detailBarRestoreFacts(s,p,ownHidden);
+        if (p.hiddenOwned && ks999_detailCanRestoreBarProperty(hiddenFacts)) v.hidden=p.nativeHidden;
+        p.colorOwned=NO;p.hiddenOwned=NO;
+    }
+}
+static void ks999_detailPrepareNativeHidden(KS999DetailBarState *s) {
+    if (!s) return;
+    for (KS999DetailBarProperty *p in s.properties) {
+        UIView *v=p.view;
+        if (!p.hiddenOwned || !v) continue;
+        BOOL ownHidden=!p.hiddenYielded && v.hidden;
+        KS999DetailBarRestoreFacts facts=ks999_detailBarRestoreFacts(s,p,ownHidden);
+        if (!ks999_detailCanRestoreBarProperty(facts)) { p.hiddenOwned=NO; continue; }
+        v.hidden=p.nativeHidden;p.hiddenOwned=NO;
+    }
+}
+static void ks999_detailRestoreBar(KS999KwaiDetailBottom *c) {
+    KS999DetailBarState *s=objc_getAssociatedObject(c,&ks999_detailBarKey);
+    if (!s) return;
+    [UIView performWithoutAnimation:^{ ks999_detailRestoreProperties(s); }];
+    if (objc_getAssociatedObject(s.input,&ks999_detailInputOwnerKey)==s)
+        objc_setAssociatedObject(s.input,&ks999_detailInputOwnerKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(c,&ks999_detailBarKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [ks999_detailBars removeObject:c];
+}
+static KS999KwaiFollowDetail *ks999_detailCurrentDetail(KS999KwaiFollowBrowse *page) {
+    if (!ks999_detailPageContext(page)) return nil;
+    NSArray *cells=[page.tableView cellsOnTableView];
+    if (![cells isKindOfClass:NSArray.class] || cells.count>32) return nil;
+    unsigned long long index=((KS999KwaiFeaturedTable *)page.tableView).currentIndex;
+    KS999KwaiFeaturedCell *match=nil;
+    for (KS999KwaiFeaturedCell *cell in cells) {
+        if (!ks999_detailClass(cell,"KSTBrowseTableViewCell") || cell.superview!=page.tableView ||
+            cell.index!=index || !ks999_detailClass(cell.grootViewItem,"KSGRTabBarFeedDetailViewItem")) continue;
+        if (match) return nil;
+        match=cell;
+    }
+    if (!match || [match.grootViewItem layoutConfig]!=page.layoutConfig) return nil;
+    KS999KwaiFollowDetail *detail=(id)[match.grootViewItem viewController];
+    UIView *host=detail.viewIfLoaded;
+    if (!ks999_detailClass(detail,"KSTabBarNewSlideFeedViewController") ||
+        detail.parentViewController!=page || detail.layoutConfig!=page.layoutConfig ||
+        [detail isVideoZoomingModeUsed] || [detail isInCommentVideoZoomingMode] ||
+        detail.isInZoomInCleanScreenMode || detail.updatingContentLayout ||
+        !host || host.superview!=match || host.window!=page.viewIfLoaded.window) return nil;
+    return detail;
+}
+static BOOL ks999_detailInputIdle(KS999KwaiDetailBottom *c,KS999KwaiCommentInput *fake) {
+    return !c.commentPanelOpenning && !c.isShowingSlideCommentView && !fake.isCommentPanelScene &&
+        !fake.isVoiceInputState && ![fake isFirstResponder];
+}
+static void ks999_detailReconcileBar(KS999KwaiDetailBottom *c) {
+    UIView *input=c.fakeInputView,*bg=c.backgroundView;
+    KS999KwaiFollowBrowse *page=ks999_detailPage(input);
+    KS999KwaiCommentInput *fake=ks999_detailClass(input,"KSCommentFakeInputViewContainer")?
+        (id)((KS999KwaiCommentInputContainer *)input).fakeView:nil;
+    if (!ks999_detailPageContext(page) || !ks999_detailBottomOwnedByPage(page,c) || !bg || input.superview!=bg ||
+        !ks999_detailClass(fake,"KSTabCommentFakeInputView") || fake.superview!=input ||
+        bg.superview!=c.containerView || input.window!=page.viewIfLoaded.window || !ks999_detailInputIdle(c,fake)) {
+        ks999_detailRestoreBar(c);return;
+    }
+    ks999_detailTrackPage(page);
+    // 确保整条栏只含该输入容器，不能把混合底部工具条一起藏掉。
+    BOOL exclusive=bg.subviews.count==1 && bg.subviews.firstObject==input;
+    KS999DetailBarMode mode=ks999_detailBarMode(YES,YES,ks999_isCommentInputHiddenEnabled(),
+        ks999_isBottomBarTransparentEnabled(),exclusive);
+    BOOL hide=mode==KS999DetailBarHidden, clear=mode==KS999DetailBarTransparent;
+    KS999DetailBarState *s=objc_getAssociatedObject(c,&ks999_detailBarKey);
+    if (s && (!ks999_detailBarSame(s) || s.input!=input || s.fake!=fake)) { ks999_detailRestoreBar(c);s=nil; }
+    NSArray *views=@[bg,input,fake];
+    NSMutableArray *targets=[views mutableCopy];
+    for (UIView *v in @[fake.contentBackgroundView?:fake,fake.underlineView?:fake])
+        if (v!=fake && v.superview==fake && ![targets containsObject:v]) [targets addObject:v];
+    BOOL sameTargets=s && s.properties.count==targets.count;
+    if (sameTargets) for (NSUInteger i=0;i<targets.count;i++) {
+        KS999DetailBarProperty *p=s.properties[i];
+        if (p.view!=targets[i] || p.parent!=[(UIView *)targets[i] superview]) { sameTargets=NO;break; }
+    }
+    if (s && !sameTargets) { ks999_detailRestoreBar(c);s=nil; }
+    if (!s) {
+        s=[KS999DetailBarState new];s.component=c;s.page=page;s.context=page.factoryContext;
+        s.window=page.viewIfLoaded.window;s.background=bg;s.input=input;s.fake=fake;
+        NSMutableArray *properties=[NSMutableArray array];
+        for (UIView *v in targets) {
+            KS999DetailBarProperty *p=[KS999DetailBarProperty new];p.view=v;p.parent=v.superview;
+            p.outerBackground=(v==bg);p.nativeColor=v.backgroundColor;p.nativeHidden=v.hidden;[properties addObject:p];
+        }
+        s.properties=properties;
+        objc_setAssociatedObject(c,&ks999_detailBarKey,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(input,&ks999_detailInputOwnerKey,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (!ks999_detailBars) ks999_detailBars=[NSHashTable weakObjectsHashTable];
+        [ks999_detailBars addObject:c];
+    }
+    [UIView performWithoutAnimation:^{
+        for (KS999DetailBarProperty *p in s.properties) {
+            UIView *v=p.view;if (!v || v.superview!=p.parent) continue;
+            if (p.colorOwned && !ks999_detailEqualColor(v.backgroundColor,UIColor.clearColor)) p.colorYielded=YES;
+            if (p.hiddenOwned && !v.hidden) p.hiddenYielded=YES;
+            if (clear && !p.colorYielded) {
+                if (!p.colorOwned) p.nativeColor=v.backgroundColor;
+                p.colorOwned=YES;v.backgroundColor=UIColor.clearColor;
+            } else if (p.colorOwned) {
+                if (!p.colorYielded && ks999_detailEqualColor(v.backgroundColor,UIColor.clearColor)) v.backgroundColor=p.nativeColor;
+                p.colorOwned=NO;
+            }
+            if (v==bg && hide && !p.hiddenYielded) {
+                if (!p.hiddenOwned) p.nativeHidden=v.hidden;
+                p.hiddenOwned=YES;v.hidden=YES;
+            } else if (p.hiddenOwned) {
+                if (!p.hiddenYielded && v.hidden) v.hidden=p.nativeHidden;
+                p.hiddenOwned=NO;
+            }
+        }
+    }];
+    if (!clear && !hide) ks999_detailRestoreBar(c);
+}
+
+static void ks999_detailBarsForPage(KS999KwaiFollowBrowse *page) {
+    id direct=page.containerFactory.bottomViewComponent;
+    if (ks999_detailClass(direct,"KSGRMBottomViewComponent")) ks999_detailReconcileBar(direct);
+    NSArray *components=page.componentManager.components;
+    if (![components isKindOfClass:NSArray.class] || components.count>512) return;
+    for (id c in components) {
+        if (c!=direct && ks999_detailClass(c,"KSGRMBottomViewComponent") &&
+            [(KS999KwaiDetailBottom *)c factoryContext]==page.factoryContext) ks999_detailReconcileBar(c);
+    }
+}
+void ks999_updateDetailBottom(id component,BOOL nativeColors,dispatch_block_t nativeUpdate) {
+    if (!NSThread.isMainThread) { if (nativeUpdate) nativeUpdate();return; }
+    if (ks999_detailBarNativeDepth) { if (nativeUpdate) nativeUpdate();return; }
+    KS999DetailBarState *s=objc_getAssociatedObject(component,&ks999_detailBarKey);
+    s.updating=YES;
+    ks999_detailBarNativeDepth++;
+    @try {
+        if (nativeColors) ks999_detailRestoreProperties(s);
+        else if (nativeUpdate) ks999_detailPrepareNativeHidden(s);
+        if (nativeUpdate) nativeUpdate();
+        // 明确赋色事务采用新基线；普通布局不能清掉让权记录。
+        if (nativeColors) ks999_detailRestoreBar(component);
+        if (ks999_detailClass(component,"KSGRMBottomViewComponent")) ks999_detailReconcileBar(component);
+    } @finally { ks999_detailBarNativeDepth--;s.updating=NO; }
+}
+void ks999_updateDetailInput(UIView *view,BOOL nativeColors,dispatch_block_t nativeUpdate) {
+    if (!NSThread.isMainThread) { if (nativeUpdate) nativeUpdate();return; }
+    if (ks999_detailBarNativeDepth) { if (nativeUpdate) nativeUpdate();return; }
+    UIView *input=ks999_detailClass(view,"KSTabCommentFakeInputView")?view.superview:view;
+    KS999KwaiDetailBottom *component=ks999_detailClass(input,"KSCommentFakeInputViewContainer")?
+        ks999_detailBottomForInput(input):nil;
+    KS999DetailBarState *s=component?objc_getAssociatedObject(component,&ks999_detailBarKey):nil;
+    if (s.updating) { if (nativeUpdate) nativeUpdate();return; }
+    s.updating=YES;
+    ks999_detailBarNativeDepth++;
+    @try {
+        if (nativeColors) ks999_detailRestoreProperties(s);
+        else if (nativeUpdate) ks999_detailPrepareNativeHidden(s);
+        if (nativeUpdate) nativeUpdate();
+        if (nativeColors) ks999_detailRestoreBar(component);
+        if (component) ks999_detailReconcileBar(component);
+    } @finally { ks999_detailBarNativeDepth--;s.updating=NO; }
+}
+void ks999_updateFollowDetail(UIViewController *value) {
+    if (!NSThread.isMainThread || ks999_detailScope || ks999_detailRestoring ||
+        !ks999_detailClass(value,"KSTabBarNewSlideFeedViewController")) return;
+    KS999KwaiPhotoComponent *photo=[(KS999KwaiFollowDetail *)value photoComponent];
+    KS999DetailBinding *b=ks999_detailBinding(photo);
+    if (!b) {
+        KS999DetailMediaState *old=objc_getAssociatedObject(photo,&ks999_detailMediaKey);
+        if (ks999_isBottomBarTransparentEnabled() && ks999_detailOwnsMedia(old) &&
+            ks999_detailPageReady(old.binding.page) &&
+            (old.binding.table.tracking || old.binding.table.dragging || old.binding.table.decelerating)) return;
+        ks999_detailRestoreMedia(photo);return;
+    }
+    if (!ks999_isBottomBarTransparentEnabled()) {
+        objc_setAssociatedObject(photo,&ks999_detailRejectedKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        ks999_detailRestoreMedia(photo);
+    } else if ([photo useSimplifyAdapt] &&
+             !ks999_detailSame(objc_getAssociatedObject(photo,&ks999_detailRejectedKey)) &&
+             ks999_detailSize(photo.photoLayoutInfo.viewportContainerSize,
+                 CGSizeMake(b.fullSize.width,b.fullSize.height-b.bottom))) {
+        [UIView performWithoutAnimation:^{ [photo resetComponentFrame]; }];
+    }
+    ks999_detailBarsForPage(b.page);
+}
+void ks999_updateFollowBrowse(UIViewController *value) {
+    if (!NSThread.isMainThread || ks999_detailScope || ks999_detailRestoring ||
+        !ks999_detailClass(value,"KSGRTabBarBrowseViewController")) return;
+    KS999KwaiFollowBrowse *page=(id)value;
+    if (!ks999_detailPageContext(page)) { ks999_restoreFollowBrowse(page);return; }
+    ks999_detailTrackPage(page);
+    if (ks999_detailPageReady(page)) {
+        KS999KwaiFollowDetail *detail=ks999_detailCurrentDetail(page);
+        if (detail) ks999_updateFollowDetail(detail);
+        else for (KS999KwaiPhotoComponent *photo in ks999_detailPhotos.allObjects) {
+            KS999DetailMediaState *s=objc_getAssociatedObject(photo,&ks999_detailMediaKey);
+            if (s.binding.page==page) ks999_updateFollowDetail(s.binding.detail);
+        }
+    } else {
+        for (KS999KwaiPhotoComponent *photo in ks999_detailPhotos.allObjects) {
+            KS999DetailMediaState *s=objc_getAssociatedObject(photo,&ks999_detailMediaKey);
+            if (s.binding.page==page) ks999_detailRestoreMedia(photo);
+        }
+    }
+    // 底栏属于页面上下文，不等待当前媒体是否支持画布扩展。
+    ks999_detailBarsForPage(page);
+}
+void ks999_restoreFollowBrowse(UIViewController *page) {
+    if (!NSThread.isMainThread || ks999_detailScope || ks999_detailRestoring) return;
+    for (KS999KwaiPhotoComponent *photo in ks999_detailPhotos.allObjects) {
+        KS999DetailMediaState *s=objc_getAssociatedObject(photo,&ks999_detailMediaKey);
+        if (s.binding.page==page) ks999_detailRestoreMedia(photo);
+    }
+    for (KS999KwaiDetailBottom *c in ks999_detailBars.allObjects) {
+        KS999DetailBarState *s=objc_getAssociatedObject(c,&ks999_detailBarKey);
+        if (s.page==page) ks999_detailRestoreBar(c);
+    }
+}
+void ks999_refreshFollowDetails(void) {
+    if (!NSThread.isMainThread || ks999_detailScope || ks999_detailRestoring) return;
+    for (KS999KwaiFollowBrowse *page in ks999_detailPages.allObjects) ks999_updateFollowBrowse(page);
+    if (!ks999_isBottomBarTransparentEnabled())
+        for (KS999KwaiPhotoComponent *photo in ks999_detailPhotos.allObjects) ks999_detailRestoreMedia(photo);
+    if (!ks999_isBottomBarTransparentEnabled() && !ks999_isCommentInputHiddenEnabled())
+        for (KS999KwaiDetailBottom *c in ks999_detailBars.allObjects) ks999_detailRestoreBar(c);
+}

@@ -17,6 +17,14 @@ static UIImage *ks999_splashAdIcon(void) {
     return ks999_systemIcon(@"nosign");
 }
 
+static BOOL ks999_validNativeSwitchCell(KSSettingItemCell *cell, KSSettingItem *item) {
+    Class cellClass = NSClassFromString(@"KSSettingItemCell");
+    Class itemClass = NSClassFromString(@"KSSettingItem");
+    return cellClass && itemClass &&
+        [cell isKindOfClass:cellClass] && [item isKindOfClass:itemClass] &&
+        cell.baseSettingItem == item && [cell.rightSwitch isKindOfClass:UISwitch.class];
+}
+
 BOOL ks999_nativeSettingsAvailable(void) {
     Class item = NSClassFromString(@"KSSettingItem");
     Class cell = NSClassFromString(@"KSSettingItemCell");
@@ -37,9 +45,11 @@ BOOL ks999_nativeSettingsAvailable(void) {
 @property (nonatomic, strong) KSSettingItemCell *splashCell;
 @property (nonatomic, strong) KSSettingItemCell *bottomBarCell;
 @property (nonatomic, strong) KSSettingItemCell *featuredAdFilterCell;
+@property (nonatomic, strong) KSSettingItemCell *commentInputHiddenCell;
 @property (nonatomic) CGFloat splashHeight;
 @property (nonatomic) CGFloat bottomBarHeight;
 @property (nonatomic) CGFloat featuredAdFilterHeight;
+@property (nonatomic) CGFloat commentInputHiddenHeight;
 @property (nonatomic, strong) UIColor *nativeBackground;
 @property (nonatomic, weak) UINavigationController *managedNavigation;
 @property (nonatomic) BOOL previousNavigationHidden;
@@ -89,8 +99,9 @@ BOOL ks999_nativeSettingsAvailable(void) {
     self.splashCell.translatesAutoresizingMaskIntoConstraints = NO;
     self.bottomBarCell.translatesAutoresizingMaskIntoConstraints = NO;
     self.featuredAdFilterCell.translatesAutoresizingMaskIntoConstraints = NO;
+    self.commentInputHiddenCell.translatesAutoresizingMaskIntoConstraints = NO;
     UIStackView *group = [[UIStackView alloc] initWithArrangedSubviews:@[
-        heading, self.splashCell, self.bottomBarCell, self.featuredAdFilterCell
+        heading, self.splashCell, self.bottomBarCell, self.featuredAdFilterCell, self.commentInputHiddenCell
     ]];
     group.axis = UILayoutConstraintAxisVertical;
     __weak typeof(self) weakSelf = self;
@@ -124,7 +135,8 @@ BOOL ks999_nativeSettingsAvailable(void) {
         [title.bottomAnchor constraintEqualToAnchor:heading.bottomAnchor constant:-8],
         [self.splashCell.heightAnchor constraintEqualToConstant:self.splashHeight],
         [self.bottomBarCell.heightAnchor constraintEqualToConstant:self.bottomBarHeight],
-        [self.featuredAdFilterCell.heightAnchor constraintEqualToConstant:self.featuredAdFilterHeight]
+        [self.featuredAdFilterCell.heightAnchor constraintEqualToConstant:self.featuredAdFilterHeight],
+        [self.commentInputHiddenCell.heightAnchor constraintEqualToConstant:self.commentInputHiddenHeight]
     ]];
     [self ks999_applyPageAppearance];
 }
@@ -193,8 +205,14 @@ BOOL ks999_nativeSettingsAvailable(void) {
     self.managedNavigation = nil;
 }
 - (void)settingItemCell:(KSSettingItemCell *)cell didChangeSwitcher:(UISwitch *)sender {
-    if (sender != cell.rightSwitch) return;
+    if (!NSThread.isMainThread || !cell ||
+        ![cell isKindOfClass:NSClassFromString(@"KSSettingItemCell")] ||
+        ![sender isKindOfClass:UISwitch.class]) return;
+    if (cell != self.splashCell && cell != self.bottomBarCell &&
+        cell != self.featuredAdFilterCell && cell != self.commentInputHiddenCell) return;
     KSSettingItem *item = cell.baseSettingItem;
+    if (!ks999_validNativeSwitchCell(cell, item) || sender != cell.rightSwitch ||
+        ![item.settingKey isKindOfClass:NSString.class]) return;
     if (cell == self.splashCell && [item.settingKey isEqualToString:KS999SplashAdRemovalKey]) {
         item.currentValue = @(sender.isOn);
         ks999_setSplashAdRemovalEnabled(sender.isOn);
@@ -206,6 +224,11 @@ BOOL ks999_nativeSettingsAvailable(void) {
                [item.settingKey isEqualToString:KS999FeaturedAdFilterKey]) {
         item.currentValue = @(sender.isOn);
         ks999_setFeaturedAdFilterEnabled(sender.isOn);
+    } else if (cell == self.commentInputHiddenCell && sender == self.commentInputHiddenCell.rightSwitch &&
+               [item.settingKey isEqualToString:KS999CommentInputHiddenKey]) {
+        item.currentValue = @(sender.isOn);
+        ks999_setCommentInputHiddenEnabled(sender.isOn);
+        ks999_refreshCubeBottomBars();
     }
 }
 @end
@@ -219,8 +242,9 @@ void ks999_openSettings(UIResponder *source) {
     if (!owner.viewIfLoaded.window || navigation.topViewController != owner ||
         owner.presentedViewController || owner.isBeingDismissed ||
         owner.isMovingFromParentViewController || navigation.transitionCoordinator) return;
+    Class itemClass = NSClassFromString(@"KSSettingItem");
     KSSettingItem *splashItem = ks999_makeNativeSetting(@"去掉开屏广告", KS999SplashAdRemovalKey, YES);
-    if (!splashItem) return;
+    if (![splashItem isKindOfClass:itemClass]) return;
     splashItem.image = ks999_splashAdIcon();
     splashItem.currentValue = @(ks999_isSplashAdRemovalEnabled());
     splashItem.firstInCard = YES;
@@ -228,51 +252,70 @@ void ks999_openSettings(UIResponder *source) {
     splashItem.cardShowsSeparator = YES;
 
     KSSettingItem *bottomBarItem = ks999_makeNativeSetting(KS999DisplayName, KS999BottomBarTransparentKey, YES);
-    if (!bottomBarItem) return;
+    if (![bottomBarItem isKindOfClass:itemClass]) return;
     bottomBarItem.image = ks999_systemIcon(@"menubar.rectangle");
     bottomBarItem.currentValue = @(ks999_isBottomBarTransparentEnabled());
     bottomBarItem.firstInCard = NO;
     bottomBarItem.lastInCard = NO;
     bottomBarItem.cardShowsSeparator = YES;
 
-    KSSettingItem *featuredAdFilterItem = ks999_makeNativeSetting(@"精选过滤广告", KS999FeaturedAdFilterKey, YES);
-    if (!featuredAdFilterItem) return;
+    KSSettingItem *featuredAdFilterItem = ks999_makeNativeSetting(@"过滤广告", KS999FeaturedAdFilterKey, YES);
+    if (![featuredAdFilterItem isKindOfClass:itemClass]) return;
     featuredAdFilterItem.image = ks999_systemIcon(@"line.3.horizontal.decrease.circle");
     featuredAdFilterItem.currentValue = @(ks999_isFeaturedAdFilterEnabled());
     featuredAdFilterItem.firstInCard = NO;
-    featuredAdFilterItem.lastInCard = YES;
-    featuredAdFilterItem.cardShowsSeparator = NO;
+    featuredAdFilterItem.lastInCard = NO;
+    featuredAdFilterItem.cardShowsSeparator = YES;
+
+    KSSettingItem *commentInputHiddenItem = ks999_makeNativeSetting(@"隐藏底部评论栏", KS999CommentInputHiddenKey, YES);
+    if (![commentInputHiddenItem isKindOfClass:itemClass]) return;
+    commentInputHiddenItem.image = ks999_systemIcon(@"eye.slash");
+    commentInputHiddenItem.currentValue = @(ks999_isCommentInputHiddenEnabled());
+    commentInputHiddenItem.firstInCard = NO;
+    commentInputHiddenItem.lastInCard = YES;
+    commentInputHiddenItem.cardShowsSeparator = NO;
 
     KSSettingItemCell *splashCell = ks999_makeNativeSettingCell(splashItem, nil);
     KSSettingItemCell *bottomBarCell = ks999_makeNativeSettingCell(bottomBarItem, nil);
     KSSettingItemCell *featuredAdFilterCell = ks999_makeNativeSettingCell(featuredAdFilterItem, nil);
-    if (!splashCell.rightSwitch || !bottomBarCell.rightSwitch || !featuredAdFilterCell.rightSwitch ||
-        featuredAdFilterCell.baseSettingItem != featuredAdFilterItem) return;
-    Class cellClass = splashCell.class;
-    CGFloat splashHeight = [cellClass cellHeightWithItem:splashItem];
-    CGFloat bottomBarHeight = [cellClass cellHeightWithItem:bottomBarItem];
-    CGFloat featuredAdFilterHeight = [cellClass cellHeightWithItem:featuredAdFilterItem];
+    KSSettingItemCell *commentInputHiddenCell = ks999_makeNativeSettingCell(commentInputHiddenItem, nil);
+    if (!ks999_validNativeSwitchCell(splashCell, splashItem) ||
+        !ks999_validNativeSwitchCell(bottomBarCell, bottomBarItem) ||
+        !ks999_validNativeSwitchCell(featuredAdFilterCell, featuredAdFilterItem) ||
+        !ks999_validNativeSwitchCell(commentInputHiddenCell, commentInputHiddenItem)) return;
+    CGFloat splashHeight = [splashCell.class cellHeightWithItem:splashItem];
+    CGFloat bottomBarHeight = [bottomBarCell.class cellHeightWithItem:bottomBarItem];
+    CGFloat featuredAdFilterHeight = [featuredAdFilterCell.class cellHeightWithItem:featuredAdFilterItem];
+    CGFloat commentInputHiddenHeight = [commentInputHiddenCell.class cellHeightWithItem:commentInputHiddenItem];
     if (!isfinite(splashHeight) || splashHeight <= 0 ||
         !isfinite(bottomBarHeight) || bottomBarHeight <= 0 ||
-        !isfinite(featuredAdFilterHeight) || featuredAdFilterHeight <= 0) return;
+        !isfinite(featuredAdFilterHeight) || featuredAdFilterHeight <= 0 ||
+        !isfinite(commentInputHiddenHeight) || commentInputHiddenHeight <= 0) return;
 
     KS999SettingsController *page = [KS999SettingsController new];
     page.splashCell = splashCell;
     page.bottomBarCell = bottomBarCell;
     page.featuredAdFilterCell = featuredAdFilterCell;
+    page.commentInputHiddenCell = commentInputHiddenCell;
     page.splashHeight = splashHeight;
     page.bottomBarHeight = bottomBarHeight;
     page.featuredAdFilterHeight = featuredAdFilterHeight;
+    page.commentInputHiddenHeight = commentInputHiddenHeight;
     splashCell.accessibilityIdentifier = @"com.ygxmm.ks999.splash-row";
     bottomBarCell.accessibilityIdentifier = @"com.ygxmm.ks999.bottom-bar-row";
     featuredAdFilterCell.accessibilityIdentifier = @"com.ygxmm.ks999.featured-ad-filter-row";
+    commentInputHiddenCell.accessibilityIdentifier = @"com.ygxmm.ks999.comment-input-hidden-row";
     splashCell.rightSwitch.accessibilityLabel = splashItem.title;
     bottomBarCell.rightSwitch.accessibilityLabel = bottomBarItem.title;
     featuredAdFilterCell.rightSwitch.accessibilityLabel = featuredAdFilterItem.title;
+    commentInputHiddenCell.rightSwitch.accessibilityLabel = commentInputHiddenItem.title;
     featuredAdFilterCell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.featured-ad-filter-switch";
+    commentInputHiddenCell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.comment-input-hidden-switch";
+    commentInputHiddenCell.rightSwitch.accessibilityHint = @"隐藏整条评论输入栏及旁边按钮，不删除评论数据。";
     splashCell.delegate = page;
     bottomBarCell.delegate = page;
     featuredAdFilterCell.delegate = page;
+    commentInputHiddenCell.delegate = page;
     page.title = KS999DisplayName;
     page.nativeBackground = owner.viewIfLoaded.backgroundColor;
     for (UIView *view in owner.viewIfLoaded.subviews) {
