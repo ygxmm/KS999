@@ -34,7 +34,7 @@ BOOL ks999_installQuicksilverHooks(void) {
         if (!ks999_quicksilverMethod(class_getInstanceMethod(cls,objects[i]),2,@encode(id))) return NO;
     SEL flags[]={@selector(hasReturnToFeaturedNormally),@selector(hasFallbackToFeatured),
         @selector(shouldUseDuoLayoutRules),@selector(useDuoSingleImageLayout),
-        @selector(shouldUseDuoPlayerLayout),@selector(duoUsesPadVideoPolicy)};
+        @selector(shouldUseDuoPlayerLayout)};
     for (unsigned i=0;i<sizeof(flags)/sizeof(SEL);i++)
         if (!ks999_quicksilverMethod(class_getInstanceMethod(cls,flags[i]),2,@encode(BOOL))) return NO;
     Class input=objc_lookUpClass("KSSlideFeedPhotoLayoutConfig");

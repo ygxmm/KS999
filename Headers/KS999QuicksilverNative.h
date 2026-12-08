@@ -13,7 +13,6 @@
 - (BOOL)shouldUseDuoLayoutRules;
 - (BOOL)useDuoSingleImageLayout;
 - (BOOL)shouldUseDuoPlayerLayout;
-- (BOOL)duoUsesPadVideoPolicy;
 - (id)createPhotoLayoutInfoBy:(id)feed;
 - (void)setupBottomBar;
 @end

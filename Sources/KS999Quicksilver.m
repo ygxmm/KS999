@@ -80,8 +80,9 @@ static KS999QuicksilverFacts ks999_quicksilverFacts(KS999QuicksilverScope *scope
         ks999_quicksilverSize(config.slideVCSize,scope.slideSize) &&
         ks999_quicksilverNear(config.bottomTabBarHeight,scope.bottom);
     f.ordinaryVideo=video && feed.isVideo && !feed.isPanoramicVideo && ![feed kIsAd];
+    // Duo 的 Pad 视频策略可在普通 iPhone 视频上为真。这里按实际布局模式准入。
     f.nonDuo=exact && ![owner shouldUseDuoLayoutRules] && ![owner useDuoSingleImageLayout] &&
-        ![owner shouldUseDuoPlayerLayout] && ![owner duoUsesPadVideoPolicy];
+        ![owner shouldUseDuoPlayerLayout];
     f.phone=UIDevice.currentDevice.userInterfaceIdiom==UIUserInterfaceIdiomPhone;
     f.returned=!exact || owner.hasReturnToFeaturedNormally;
     f.fallback=!exact || owner.hasFallbackToFeatured;

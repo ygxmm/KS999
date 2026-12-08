@@ -44,6 +44,15 @@ class Contract(unittest.TestCase):
             self.assertIn(value,Q)
         self.assertIn('ks999_quicksilverCanNormalize(facts)',Q)
         self.assertIn('ks999_quicksilverTakeInput(&scope->consumed,facts)',Q)
+    def test_only_active_duo_modes_block_startup_canvas(self):
+        # PID 24175：三个 Duo 模式均为假，Pad 视频策略为真。
+        guard = re.search(r'\bf\.nonDuo\s*=\s*([^;]+);', Q)
+        self.assertIsNotNone(guard)
+        self.assertEqual(set(re.split(r'\s*&&\s*', guard.group(1).strip())), {
+            'exact', '![owner shouldUseDuoLayoutRules]', '![owner useDuoSingleImageLayout]',
+            '![owner shouldUseDuoPlayerLayout]',
+        })
+        self.assertNotIn('duoUsesPadVideoPolicy', H + read('Headers/KS999QuicksilverNative.h'))
     def test_existing_detail_scope_remains_narrow(self):
         self.assertIn('page.navigationController.topViewController!=page',D)
         body=D.partition('id ks999_buildFollowPhotoConfig(')[2].partition('// 单一底部表现状态')[0]
