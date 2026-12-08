@@ -109,6 +109,16 @@ static BOOL ks999_detailMediaModeAllowed(KS999KwaiPhotoComponent *photo, KS999Kw
         ![detail isInCommentVideoZoomingMode] && !detail.presentedViewController &&
         ![photo useDuoContentLayout] && ![photo useAdPhotoLayout] && ![photo useProfileStateLayout];
 }
+static KS999KwaiFeaturedCell *ks999_detailUniquePagingCell(NSArray *cells, UIScrollView *table, uint64_t index) {
+    KS999KwaiFeaturedCell *match = nil;
+    for (KS999KwaiFeaturedCell *candidate in cells) {
+        if (!ks999_detailClass(candidate,"KSTBrowseTableViewCell") ||
+            candidate.superview != table || candidate.index != index) continue;
+        if (match) return nil;
+        match = candidate;
+    }
+    return match;
+}
 static KS999DetailBinding *ks999_detailBinding(KS999KwaiPhotoComponent *photo) {
     if (!NSThread.isMainThread || !ks999_detailClass(photo,"KSTabBarFeedPhotoComponent")) return nil;
     KS999KwaiFollowDetail *detail=(id)photo.feedDetailViewController;
@@ -120,21 +130,37 @@ static KS999DetailBinding *ks999_detailBinding(KS999KwaiPhotoComponent *photo) {
         !ks999_detailClass(cell.grootViewItem,"KSGRTabBarFeedDetailViewItem") ||
         [cell.grootViewItem viewController]!=detail || [cell.grootViewItem layoutConfig]!=page.layoutConfig ||
         detail.layoutConfig!=page.layoutConfig) return nil;
-    NSArray *cells=[table cellsOnTableView];
-    if (![cells isKindOfClass:NSArray.class] || ![cells containsObject:cell]) return nil;
-    unsigned matches=0; unsigned long long index=((KS999KwaiFeaturedTable *)table).currentIndex;
-    for (KS999KwaiFeaturedCell *c in cells)
-        if (ks999_detailClass(c,"KSTBrowseTableViewCell") && c.superview==table && c.index==cell.index) matches++;
+    KS999KwaiFeaturedTable *pager = (id)table;
+    NSArray *cells = [table cellsOnTableView];
+    if (![cells isKindOfClass:NSArray.class]) return nil;
+    const uint64_t index = cell.index;
+    const uint64_t currentIndex = pager.currentIndex;
+    KS999KwaiFeaturedCell *anchor = ks999_detailUniquePagingCell(cells,table,currentIndex);
+    KS999KwaiFeaturedCell *target = index == currentIndex ? anchor : ks999_detailUniquePagingCell(cells,table,index);
+    if (!anchor || target != cell || anchor.window != host.window || cell.window != host.window) return nil;
+
     UIView *media=[photo view], *player=photo.playerView;
-    if (matches!=1 || ![cells containsObject:cell] || !media || media.superview!=host ||
-        !ks999_detailOrdinaryMedia(photo,media) || [photo viewModel]!=detail.viewModel ||
-        [detail.viewModel feed]!=photo.feed || !ks999_detailClass(detail.viewModel,"KSFeedViewModel") ||
+    const CGRect viewport = table.bounds;
+    if (!media || media.superview!=host || !ks999_detailOrdinaryMedia(photo,media) ||
+        [photo viewModel]!=detail.viewModel || [detail.viewModel feed]!=photo.feed ||
+        !ks999_detailClass(detail.viewModel,"KSFeedViewModel") ||
         host.window!=page.viewIfLoaded.window || media.window!=host.window ||
-        !ks999_detailSize(host.bounds.size,table.bounds.size)) return nil;
-    CGRect rect=[host convertRect:host.bounds toView:table];
-    if (!ks999_detailCanvasNear(rect.origin.x,table.bounds.origin.x) ||
-        !ks999_detailCanvasCanPrepareCell(cell.index,index,rect.origin.y-table.bounds.origin.y,
-                                          table.bounds.size.height,matches==1)) return nil;
+        !ks999_detailSize(host.bounds.size,viewport.size)) return nil;
+    const CGRect hostRect = [host convertRect:host.bounds toView:table];
+    const CGRect anchorRect = [anchor convertRect:anchor.bounds toView:table];
+    const CGRect cellRect = cell == anchor ? anchorRect : [cell convertRect:cell.bounds toView:table];
+    if (!ks999_detailRect(hostRect,cellRect) || !ks999_detailSize(hostRect.size,viewport.size) ||
+        !ks999_detailSize(anchorRect.size,viewport.size) ||
+        !ks999_detailCanvasNear(hostRect.origin.x,viewport.origin.x) ||
+        !ks999_detailCanvasNear(anchorRect.origin.x,viewport.origin.x)) return nil;
+    KS999DetailPageGeometry geometry = {
+        .index = index, .currentIndex = currentIndex, .anchorIndex = anchor.index,
+        .hostTop = hostRect.origin.y, .anchorTop = anchorRect.origin.y,
+        .tableTop = viewport.origin.y, .pageHeight = viewport.size.height,
+        .dispatchingLifeCycle = [pager respondsToSelector:@selector(isDispatchingLifeCycle)] &&
+            pager.isDispatchingLifeCycle,
+    };
+    if (!ks999_detailCanvasCanPrepareCell(geometry)) return nil;
     if (player && (![player isDescendantOfView:media] || player.window!=host.window)) return nil;
     KS999DetailBinding *b=[KS999DetailBinding new];
     b.page=page;b.context=page.factoryContext;b.detail=detail;b.photo=photo;b.config=page.layoutConfig;
@@ -237,17 +263,13 @@ static BOOL ks999_detailCellMatchesPagingTarget(KS999DetailBinding *b) {
         !ks999_detailSize(b.fullSize,b.host.bounds.size) || !ks999_detailSize(b.fullSize,b.table.bounds.size) ||
         !ks999_detailCanvasNear(b.bottom,b.config.bottomTabBarHeight)) return NO;
     NSArray *cells=[b.table cellsOnTableView];
-    if (![cells isKindOfClass:NSArray.class] || cells.count>32 || ![cells containsObject:b.cell]) return NO;
-    unsigned long long current=((KS999KwaiFeaturedTable *)b.table).currentIndex;
-    unsigned long long index=b.cell.index;
-    unsigned long long distance=index>current?index-current:current-index;
-    if (distance>1) return NO;
-    unsigned matches=0;
-    for (KS999KwaiFeaturedCell *cell in cells)
-        if (ks999_detailClass(cell,"KSTBrowseTableViewCell") && cell.superview==b.table &&
-            cell.index==index) matches++;
+    if (![cells isKindOfClass:NSArray.class] || cells.count>32) return NO;
+    uint64_t current=((KS999KwaiFeaturedTable *)b.table).currentIndex;
+    uint64_t index=b.cell.index;
+    uint64_t distance=index>current?index-current:current-index;
+    if (distance>1 || ks999_detailUniquePagingCell(cells,b.table,index)!=b.cell) return NO;
     CGRect rect=[b.host convertRect:b.host.bounds toView:b.table];
-    return matches==1 && ks999_detailCanvasNear(rect.origin.x,b.table.bounds.origin.x) &&
+    return ks999_detailCanvasNear(rect.origin.x,b.table.bounds.origin.x) &&
         isfinite(rect.origin.y) && fabs(rect.origin.y-b.table.bounds.origin.y)<=b.fullSize.height+.5;
 }
 static KS999DetailBinding *ks999_detailResolveLayoutBinding(id photo,
@@ -461,17 +483,12 @@ static void ks999_detailRestoreBar(KS999KwaiDetailBottom *c) {
 }
 static KS999KwaiFollowDetail *ks999_detailCurrentDetail(KS999KwaiFollowBrowse *page) {
     if (!ks999_detailPageContext(page)) return nil;
-    NSArray *cells=[page.tableView cellsOnTableView];
+    KS999KwaiFeaturedTable *table=(id)page.tableView;
+    NSArray *cells=[table cellsOnTableView];
     if (![cells isKindOfClass:NSArray.class] || cells.count>32) return nil;
-    unsigned long long index=((KS999KwaiFeaturedTable *)page.tableView).currentIndex;
-    KS999KwaiFeaturedCell *match=nil;
-    for (KS999KwaiFeaturedCell *cell in cells) {
-        if (!ks999_detailClass(cell,"KSTBrowseTableViewCell") || cell.superview!=page.tableView ||
-            cell.index!=index || !ks999_detailClass(cell.grootViewItem,"KSGRTabBarFeedDetailViewItem")) continue;
-        if (match) return nil;
-        match=cell;
-    }
-    if (!match || [match.grootViewItem layoutConfig]!=page.layoutConfig) return nil;
+    KS999KwaiFeaturedCell *match=ks999_detailUniquePagingCell(cells,table,table.currentIndex);
+    if (!ks999_detailClass(match.grootViewItem,"KSGRTabBarFeedDetailViewItem") ||
+        [match.grootViewItem layoutConfig]!=page.layoutConfig) return nil;
     KS999KwaiFollowDetail *detail=(id)[match.grootViewItem viewController];
     UIView *host=detail.viewIfLoaded;
     if (!ks999_detailClass(detail,"KSTabBarNewSlideFeedViewController") ||

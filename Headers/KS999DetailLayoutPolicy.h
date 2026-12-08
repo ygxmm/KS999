@@ -39,29 +39,44 @@ ks999_detailLayoutAction(KS999DetailLayoutFacts f) {
     return KS999DetailLayoutNative;
 }
 
-/* 只允许当前页及紧邻整页，且原点必须匹配对应页距，拒绝远处预取卡片。 */
-static inline bool
-ks999_detailCanvasCanPrepareCell(uint64_t index, uint64_t currentIndex,
-                                 double originOffset, double pageHeight,
-                                 bool uniqueIndex) {
-    if (!uniqueIndex || !isfinite(pageHeight) || pageHeight <= 2.0 ||
-        !isfinite(originOffset)) {
+typedef struct {
+    uint64_t index, currentIndex, anchorIndex;
+    double hostTop, anchorTop, tableTop, pageHeight;
+    bool dispatchingLifeCycle;
+} KS999DetailPageGeometry;
+
+/* 整页间距以当前卡为锚，滚动偏移只用于确认可见范围。 */
+static inline bool ks999_detailCanvasCanPrepareCell(KS999DetailPageGeometry g) {
+    if (g.anchorIndex != g.currentIndex || !isfinite(g.pageHeight) || g.pageHeight <= 2.0 ||
+        !isfinite(g.hostTop) || !isfinite(g.anchorTop) || !isfinite(g.tableTop)) {
         return false;
     }
 
-    double expectedOffset;
-    if (index == currentIndex) {
-        expectedOffset = 0.0;
-    } else if (index > currentIndex && index - currentIndex == 1u) {
-        expectedOffset = pageHeight;
-    } else if (currentIndex > index && currentIndex - index == 1u) {
-        expectedOffset = -pageHeight;
+    // 先比较再做无符号减法，避免 uint64_t 边界溢出。
+    double expectedGap;
+    if (g.index == g.currentIndex) {
+        expectedGap = 0.0;
+    } else if (g.index > g.currentIndex && g.index - g.currentIndex == 1u) {
+        expectedGap = g.pageHeight;
+    } else if (g.currentIndex > g.index && g.currentIndex - g.index == 1u) {
+        expectedGap = -g.pageHeight;
     } else {
-        /* 先比较再做无符号减法，避免 uint64_t 边界溢出。 */
         return false;
     }
 
-    return fabs(originOffset - expectedOffset) <= 0.5;
+    const double cellGap = g.hostTop - g.anchorTop;
+    if (fabs(cellGap - expectedGap) > 0.5) return false;
+
+    const double viewportOffset = g.tableTop - g.anchorTop;
+    if (fabs(viewportOffset) <= 0.5 && fabs((g.hostTop - g.tableTop) - expectedGap) <= 0.5) {
+        return true;
+    }
+    if (!g.dispatchingLifeCycle || expectedGap == 0.0) return false;
+
+    // 视口须朝目标卡移动，且当前卡和目标卡各有一部分仍在视口内。
+    const bool towardTarget = expectedGap > 0.0 ? viewportOffset > 0.0 : viewportOffset < 0.0;
+    return towardTarget && fabs(viewportOffset) < g.pageHeight &&
+        fabs(g.hostTop - g.tableTop) < g.pageHeight;
 }
 
 #endif /* KS999_DETAIL_LAYOUT_POLICY_H */

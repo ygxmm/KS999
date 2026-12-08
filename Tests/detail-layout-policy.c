@@ -136,27 +136,124 @@ static void testNoRetentionOutsidePagingOwnership(void) {
     }
 }
 
+static KS999DetailPageGeometry recordedFirstLayout(void) {
+    return (KS999DetailPageGeometry){
+        .index = 8, .currentIndex = 7, .anchorIndex = 7,
+        .hostTop = 1704.0, .anchorTop = 852.0, .tableTop = 852.0 + 5.0 / 3.0,
+        .pageHeight = 852.0, .dispatchingLifeCycle = true,
+    };
+}
+
+static void testFirstLayoutFromCapture(void) {
+    /* 同一次换卡的首算与补算共用同一绑定。旧绑定即使仍有几何也归上一条内容。 */
+    KS999DetailPageGeometry geometry = recordedFirstLayout();
+    KS999DetailLayoutFacts facts = retainedFacts();
+    facts.oldBindingSame = false;
+    facts.currentBinding = ks999_detailCanvasCanPrepareCell(geometry);
+    CHECK(facts.currentBinding);
+    ReplayPage page = {0};
+    replayLayout(&page, facts, 852.0 - 83.0);
+    CHECK(page.displayedHeight == 852.0);
+    CHECK(page.originalCalls == 1 && page.normalizeWrites == 1);
+
+    geometry.currentIndex = geometry.anchorIndex = 8;
+    geometry.hostTop = geometry.anchorTop = geometry.tableTop = 852.0;
+    geometry.dispatchingLifeCycle = false;
+    facts.currentBinding = ks999_detailCanvasCanPrepareCell(geometry);
+    CHECK(facts.currentBinding);
+    replayLayout(&page, facts, 852.0 - 83.0);
+    CHECK(page.displayedHeight == 852.0);
+    CHECK(page.originalCalls == 2 && page.nativeFallbacks == 0);
+
+    facts.enabled = false;
+    CHECK(ks999_detailLayoutAction(facts) == KS999DetailLayoutNative);
+    facts = retainedFacts();
+    facts.oldBindingSame = false;
+    CHECK(ks999_detailLayoutAction(facts) == KS999DetailLayoutNative);
+    facts = retainedFacts();
+    facts.pageReady = false;
+    CHECK(ks999_detailLayoutAction(facts) == KS999DetailLayoutNative);
+}
+
 static void testAdjacentCellPreparation(void) {
-    const double h = 852.0;
-    CHECK(ks999_detailCanvasCanPrepareCell(7, 7, 0.0, h, true));
-    CHECK(ks999_detailCanvasCanPrepareCell(8, 7, h, h, true));
-    CHECK(ks999_detailCanvasCanPrepareCell(6, 7, -h, h, true));
-    CHECK(ks999_detailCanvasCanPrepareCell(8, 7, h + 0.5, h, true));
-    CHECK(!ks999_detailCanvasCanPrepareCell(9, 7, 2.0 * h, h, true));
-    CHECK(!ks999_detailCanvasCanPrepareCell(8, 7, 0.0, h, true));
-    CHECK(!ks999_detailCanvasCanPrepareCell(8, 7, h, h, false));
-    CHECK(!ks999_detailCanvasCanPrepareCell(8, 7, h, 2.0, true));
-    CHECK(!ks999_detailCanvasCanPrepareCell(8, 7, h, 0.0, true));
-    CHECK(!ks999_detailCanvasCanPrepareCell(8, 7, h, NAN, true));
-    CHECK(!ks999_detailCanvasCanPrepareCell(8, 7, INFINITY, h, true));
-    CHECK(!ks999_detailCanvasCanPrepareCell(UINT64_MAX, 0, 0.0, h, true));
-    CHECK(!ks999_detailCanvasCanPrepareCell(0, UINT64_MAX, 0.0, h, true));
+    const KS999DetailPageGeometry forward = recordedFirstLayout();
+    KS999DetailPageGeometry g = forward;
+    g.dispatchingLifeCycle = false;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g.tableTop = g.anchorTop;
+    CHECK(ks999_detailCanvasCanPrepareCell(g));
+    g.hostTop += 0.5;
+    CHECK(ks999_detailCanvasCanPrepareCell(g));
+    g.tableTop -= 0.5;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+
+    g = forward;
+    g.index = 6;
+    g.hostTop = 0.0;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g.tableTop = g.anchorTop - 5.0 / 3.0;
+    CHECK(ks999_detailCanvasCanPrepareCell(g));
+    g.tableTop = g.anchorTop;
+    g.dispatchingLifeCycle = false;
+    CHECK(ks999_detailCanvasCanPrepareCell(g));
+
+    g = forward;
+    g.hostTop -= 1.0;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g = forward;
+    g.index = 9;
+    g.hostTop = 2556.0;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g.hostTop = forward.hostTop;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g = forward;
+    g.anchorIndex = 6;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g = forward;
+    g.tableTop = g.hostTop;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g.tableTop += g.pageHeight;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+
+    g = forward;
+    g.index = g.currentIndex;
+    g.hostTop = g.anchorTop;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g.tableTop = g.anchorTop;
+    g.dispatchingLifeCycle = false;
+    CHECK(ks999_detailCanvasCanPrepareCell(g));
+    g.hostTop += 1.0;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g = forward;
+    g.pageHeight = 2.0;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g.pageHeight = 0.0;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g.pageHeight = NAN;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g = forward;
+    g.hostTop = INFINITY;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g = forward;
+    g.anchorTop = NAN;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g = forward;
+    g.tableTop = INFINITY;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g = forward;
+    g.index = UINT64_MAX;
+    g.currentIndex = g.anchorIndex = 0;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
+    g.index = 0;
+    g.currentIndex = g.anchorIndex = UINT64_MAX;
+    CHECK(!ks999_detailCanvasCanPrepareCell(g));
 }
 
 int main(void) {
     testAllBooleanMasks();
     testPagingReplay();
     testNoRetentionOutsidePagingOwnership();
+    testFirstLayoutFromCapture();
     testAdjacentCellPreparation();
     printf("detail-layout-policy: %s; %u assertions, %u failures; bool masks=512; production C decision/replay only (not UIKit proof)\n",
            failures ? "FAIL" : "PASS", assertions, failures);

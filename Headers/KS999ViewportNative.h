@@ -58,6 +58,7 @@
 @property (nonatomic, readonly) unsigned long long currentIndex;
 @property (nonatomic, readonly) BOOL isRepositioning;
 @property (nonatomic, readonly) BOOL isFastAnimation;
+@property (nonatomic, readonly) BOOL isDispatchingLifeCycle;
 @end
 
 @interface KS999KwaiFeaturedCell : UIView

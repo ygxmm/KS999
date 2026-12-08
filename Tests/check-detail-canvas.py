@@ -20,7 +20,7 @@ class CanvasContracts(unittest.TestCase):
   self.assertNotRegex(b,r'bizType|useIntent|FollowDetailContainerFactory')
  def test_current_binding_bidirectional(self):
   b=part('static KS999DetailBinding *ks999_detailBinding(', '// 控件仅作只读快照')
-  for x in ('detail.parentViewController!=page','[cell.grootViewItem viewController]!=detail','[cell.grootViewItem layoutConfig]!=page.layoutConfig','[photo viewModel]!=detail.viewModel','[detail.viewModel feed]!=photo.feed','![cells containsObject:cell]','matches!=1','ks999_detailCanvasCanPrepareCell(cell.index,index,rect.origin.y-table.bounds.origin.y'):
+  for x in ('detail.parentViewController!=page','[cell.grootViewItem viewController]!=detail','[cell.grootViewItem layoutConfig]!=page.layoutConfig','[photo viewModel]!=detail.viewModel','[detail.viewModel feed]!=photo.feed','target != cell','anchor.window != host.window','cell.window != host.window','host.window!=page.viewIfLoaded.window','media.window!=host.window','player.window!=host.window'):
    self.assertIn(x,b)
  def test_media_not_forced_fill(self):
   self.assertNotIn('.isFullScreenAdapted',S)
@@ -42,9 +42,35 @@ class CanvasContracts(unittest.TestCase):
    self.assertIn(x,S)
   self.assertEqual(S.count('id result=nativeBuilder();'),1)
  def test_candidate_cell_exact_page_geometry(self):
-  self.assertIn('ks999_detailCanvasCanPrepareCell(cell.index,index,rect.origin.y-table.bounds.origin.y',S)
-  self.assertIn('table.bounds.size.height,matches==1',S)
-  self.assertIn('!ks999_detailClass(cell,"KSTBrowseTableViewCell")',S)
+  b=part('static KS999DetailBinding *ks999_detailBinding(', '// 控件仅作只读快照')
+  for x in ('const uint64_t currentIndex = pager.currentIndex;',
+            '[host convertRect:host.bounds toView:table]',
+            '[anchor convertRect:anchor.bounds toView:table]',
+            '!ks999_detailRect(hostRect,cellRect)',
+            '!ks999_detailSize(hostRect.size,viewport.size)',
+            '!ks999_detailSize(anchorRect.size,viewport.size)',
+            'ks999_detailCanvasNear(hostRect.origin.x,viewport.origin.x)',
+            'ks999_detailCanvasNear(anchorRect.origin.x,viewport.origin.x)',
+            '.anchorIndex = anchor.index', '.hostTop = hostRect.origin.y',
+            '.anchorTop = anchorRect.origin.y', '.tableTop = viewport.origin.y',
+            '[pager respondsToSelector:@selector(isDispatchingLifeCycle)]', 'pager.isDispatchingLifeCycle',
+            'if (!ks999_detailCanvasCanPrepareCell(geometry)) return nil;'):
+   self.assertIn(x,b)
+  self.assertEqual(S.count('ks999_detailCanvasCanPrepareCell('),1)
+ def test_current_anchor_and_target_are_unique_table_members(self):
+  selector=part('static KS999KwaiFeaturedCell *ks999_detailUniquePagingCell(', 'static KS999DetailBinding *ks999_detailBinding(')
+  for x in ('for (KS999KwaiFeaturedCell *candidate in cells)',
+            'ks999_detailClass(candidate,"KSTBrowseTableViewCell")',
+            'candidate.superview != table', 'candidate.index != index',
+            'if (match) return nil;', 'match = candidate;', 'return match;'):
+   self.assertIn(x,selector)
+  binding=part('static KS999DetailBinding *ks999_detailBinding(', '// 控件仅作只读快照')
+  for x in ('[table cellsOnTableView]', 'ks999_detailUniquePagingCell(cells,table,currentIndex)',
+            'index == currentIndex ? anchor : ks999_detailUniquePagingCell(cells,table,index)',
+            'if (!anchor || target != cell || anchor.window != host.window || cell.window != host.window) return nil;'):
+   self.assertIn(x,binding)
+  detail=part('static KS999KwaiFollowDetail *ks999_detailCurrentDetail(', 'static BOOL ks999_detailInputIdle(')
+  self.assertIn('ks999_detailUniquePagingCell(cells,table,table.currentIndex)',detail)
  def test_media_canvas_retained_only_for_same_paging_binding(self):
   b=part('static KS999DetailBinding *ks999_detailResolveLayoutBinding(', 'static void ks999_detailForgetMediaState(')
   for x in ('old && old.photo==photo && ks999_detailSame(old)','ks999_detailOwnsMedia(previous)','ks999_detailPageReady(old.page)','ks999_detailPagingInFlight(old)','ks999_detailCellMatchesPagingTarget(old)','ks999_detailLayoutAction(facts)','rejected && ks999_detailSame(rejected)'):
@@ -60,8 +86,10 @@ class CanvasContracts(unittest.TestCase):
   self.assertIn('ks999_detailResolveLayoutBinding(photo,nil,old,enabled,&action)',update)
  def test_retained_binding_does_not_bypass_media_modes_or_new_windows(self):
   b=part('static BOOL ks999_detailCellMatchesPagingTarget(', 'static KS999DetailBinding *ks999_detailResolveLayoutBinding(')
-  for x in ('ks999_detailMediaModeAllowed(b.photo,b.detail)','ks999_detailOrdinaryMedia(b.photo,b.media)','b.host.window!=b.window','b.media.window!=b.window','b.table.window!=b.window','distance>1','ks999_detailCanvasNear(b.bottom,b.config.bottomTabBarHeight)','cell.index==index','fabs(rect.origin.y-b.table.bounds.origin.y)<=b.fullSize.height+.5'):
+  for x in ('ks999_detailMediaModeAllowed(b.photo,b.detail)','ks999_detailOrdinaryMedia(b.photo,b.media)','b.host.window!=b.window','b.media.window!=b.window','b.table.window!=b.window','distance>1','ks999_detailCanvasNear(b.bottom,b.config.bottomTabBarHeight)','ks999_detailUniquePagingCell(cells,b.table,index)!=b.cell','fabs(rect.origin.y-b.table.bounds.origin.y)<=b.fullSize.height+.5'):
    self.assertIn(x,b)
+  flight=part('static BOOL ks999_detailPagingInFlight(', 'static BOOL ks999_detailCellMatchesPagingTarget(')
+  self.assertNotIn('isDispatchingLifeCycle',flight)
  def test_ui_not_written_and_world_geometry_checked(self):
   for pattern in (r'\b(?:v|view|node|input|fake|bg|table|b\.(?:host|media|player|pagesView)|g\.view)\.(?:frame|bounds|contentOffset|contentSize|transform|browseVCSize|slideVCSize)\s*=',r'setFrame:|setBounds:|setContentOffset:|dispatch_after|NSTimer'):
    self.assertNotRegex(S,pattern)
