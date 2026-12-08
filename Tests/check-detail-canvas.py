@@ -91,8 +91,14 @@ class CanvasContracts(unittest.TestCase):
   flight=part('static BOOL ks999_detailPagingInFlight(', 'static BOOL ks999_detailCellMatchesPagingTarget(')
   self.assertNotIn('isDispatchingLifeCycle',flight)
  def test_ui_not_written_and_world_geometry_checked(self):
+  # 仅豁免已证启动scope内唯一临时输入，不放行任何真实视图或详情尺寸写入。
+  quick=part('if (ks999_quicksilverPhotoScopeActive())', 'if (!ks999_detailClass(result,')
+  self.assertIn('ks999_planQuicksilverPhotoInput(config,model,result,&target)',quick)
+  self.assertIn('input.slideVCSize=target;',quick)
+  self.assertEqual(S.count('input.slideVCSize=target;'),1)
+  unchanged=S.replace('input.slideVCSize=target;','/* 启动临时输入唯一例外 */',1)
   for pattern in (r'\b(?:v|view|node|input|fake|bg|table|b\.(?:host|media|player|pagesView)|g\.view)\.(?:frame|bounds|contentOffset|contentSize|transform|browseVCSize|slideVCSize)\s*=',r'setFrame:|setBounds:|setContentOffset:|dispatch_after|NSTimer'):
-   self.assertNotRegex(S,pattern)
+   self.assertNotRegex(unchanged,pattern)
   for x in ('g.windowFrame=[v convertRect:v.bounds toView:b.window]','g.view.window!=g.window','ks999_detailRect(g.view.bounds,g.bounds)','[g.view convertRect:g.view.bounds toView:g.window],g.windowFrame','[node isKindOfClass:UILabel.class]','[node isKindOfClass:UIControl.class]'):
    self.assertIn(x,S)
  def test_ui_failure_withdraws_not_repositions(self):

@@ -3,6 +3,7 @@
 #import "KS999Viewports.h"
 #import "KS999BarContrast.h"
 #import "KS999FollowDetail.h"
+#import "KS999Quicksilver.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
@@ -20,6 +21,7 @@ static NSHashTable<KS999KwaiCubeBottomBar *> *ks999_mountedBars;
 static BOOL ks999_ownsBottomBar(KS999KwaiCubeBottomBar *bar) {
     if (!bar.window) return NO;
     KS999KwaiCubeRoot *root = bar.rootVC;
+    if (!root) return ks999_quicksilverOwnsBottomBar(bar);
     if (![root isKindOfClass:objc_lookUpClass("KSCubeRootViewController")] || root.boxBarView != bar) return NO;
     UIView *rootView = root.viewIfLoaded;
     return rootView && rootView.window == bar.window && [bar isDescendantOfView:rootView];
@@ -38,7 +40,9 @@ static void ks999_restoreBackground(KS999KwaiCubeBottomBar *bar, KS999CubeBottom
     if (!state.hiddenBackgroundLayers.count && !state.nativeBackgroundColor) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    for (CALayer *layer in state.hiddenBackgroundLayers) layer.hidden = NO;
+    for (CALayer *layer in state.hiddenBackgroundLayers) {
+        if (layer.superlayer == bar.layer && layer.hidden) layer.hidden = NO;
+    }
     if (state.nativeBackgroundColor && !bar.backgroundColor) bar.backgroundColor = state.nativeBackgroundColor;
     [CATransaction commit];
     state.hiddenBackgroundLayers = nil;
@@ -60,7 +64,7 @@ static void ks999_hideBackground(KS999KwaiCubeBottomBar *bar, KS999CubeBottomBar
         if (!layer.hidden) layer.hidden = YES;
     }
     for (CALayer *layer in previous) {
-        if (![changed containsObject:layer] && layer.hidden) layer.hidden = NO;
+        if (![changed containsObject:layer] && layer.superlayer == bar.layer && layer.hidden) layer.hidden = NO;
     }
     UIColor *color = bar.backgroundColor;
     if (color) {
@@ -100,7 +104,8 @@ void ks999_updateCubeBottomBar(KS999KwaiCubeBottomBar *bar, dispatch_block_t nat
     } @finally {
         state.updating = NO;
     }
-    ks999_requestViewportUpdate(bar);
+    // 独立启动栏没有CubeRoot，不向正式首页发伪视口请求。
+    if (bar.rootVC) ks999_requestViewportUpdate(bar);
 }
 
 void ks999_refreshRootBottomBar(UIViewController *controller) {

@@ -74,6 +74,8 @@ class UIContracts(unittest.TestCase):
             ('KS999KwaiCommentInput','layoutSubviews'),
             ('KS999KwaiCommentInput','refreshBackgroundAndSeparatorColorsForTraitCollection:isVideoDarkStyle:'),
             ('KS999KwaiFeaturedDetail','viewDidLayoutSubviews'),
+            ('KS999KwaiQuicksilver','createPhotoLayoutInfoBy:'),
+            ('KS999KwaiQuicksilver','setupBottomBar'),
             ('KS999KwaiVideoTable','scrollViewDidEndDragging:willDecelerate:'),
             ('KS999KwaiVideoTable','scrollViewDidEndDecelerating:'),
             ('KS999KwaiVideoTable','scrollViewDidEndScrollingAnimation:'),
@@ -277,7 +279,8 @@ class UIContracts(unittest.TestCase):
         self.assertIn('if (state && owned && ks999_isBottomBarTransparentEnabled()) ks999_hideBackground', bar)
         self.assertIn('if (view.superview != bar) continue;', bar)
         self.assertIn('if (layer.hidden && ![previous containsObject:layer]) continue;', bar)
-        self.assertIn('for (CALayer *layer in state.hiddenBackgroundLayers) layer.hidden = NO;', bar)
+        self.assertIn('for (CALayer *layer in state.hiddenBackgroundLayers) {', bar)
+        self.assertIn('if (layer.superlayer == bar.layer && layer.hidden) layer.hidden = NO;', bar)
         self.assertIn('ks999_refreshCubeBottomBars();', C)
         self.assertIn('[NSHashTable weakObjectsHashTable]', bar)
         self.assertNotIn('UIApplication', bar)

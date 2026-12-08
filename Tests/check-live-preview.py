@@ -40,7 +40,7 @@ class LivePreviewContracts(unittest.TestCase):
   self.assertEqual(H.count('%init(KS999LivePreviewEntry,'),1)
   ctor=M.split('%ctor {',1)[1]
   self.assertLess(ctor.index('ks999_installLivePreviewHooks();'),ctor.index('dispatch_async('))
-  self.assertIn('&& installedLivePreview && installedFollowDetail;',M)
+  self.assertIn('&& installedLivePreview && installedFollowDetail && installedQuicksilver;',M)
  def test_no_additional_settings_or_ad_filter_rewrite(self):
   self.assertNotIn('NSUserDefaults',H+L)
   self.assertNotIn('featuredFilter:',H+L)

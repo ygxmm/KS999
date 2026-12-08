@@ -1,4 +1,5 @@
 #import "KS999FollowDetail.h"
+#import "KS999Quicksilver.h"
 #import "KS999DetailCanvasPolicy.h"
 #import "KS999DetailLayoutPolicy.h"
 #import "KS999DetailPresentationPolicy.h"
@@ -343,6 +344,15 @@ id ks999_buildFollowPhotoConfig(id config,id model,id (^nativeBuilder)(void)) {
     KS999DetailBinding *b=scope.binding;
     BOOL sameArguments=b && config==b.config && model==b.model;
     id result=nativeBuilder();
+    if (ks999_quicksilverPhotoScopeActive()) {
+        CGSize target=CGSizeZero;
+        if (ks999_planQuicksilverPhotoInput(config,model,result,&target)) {
+            // 仅扩大已证启动临时画布；底预留、透明模式及内容比例保持原生。
+            KS999KwaiFollowMediaInput *input=result;
+            input.slideVCSize=target;
+        }
+        return result;
+    }
     if (!ks999_detailClass(result,"KSSlideFeedPhotoLayoutConfig") || !sameArguments ||
         !ks999_detailSame(b) || !scope || scope.consumed) return result;
     KS999KwaiFollowMediaInput *input=result;

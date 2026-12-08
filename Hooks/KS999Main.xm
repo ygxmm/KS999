@@ -12,6 +12,7 @@
 #import "KS999FeaturedAdNative.h"
 #import "KS999LivePreview.h"
 #import "KS999FollowDetail.h"
+#import "KS999Quicksilver.h"
 
 static dispatch_source_t ks999_imageLoads;
 
@@ -157,6 +158,7 @@ static BOOL ks999_installHooks(void) {
     BOOL installedFeaturedAds = ks999_installFeaturedAdHooks();
     BOOL installedLivePreview = ks999_installLivePreviewHooks();
     BOOL installedFollowDetail = ks999_installFollowDetailHooks();
+    BOOL installedQuicksilver = ks999_installQuicksilverHooks();
     if (!ks999_nativeSettingsAvailable()) return NO;
     if (!installedSidebar) {
         Class content = objc_lookUpClass("KSProfileSideBarContentView");
@@ -182,7 +184,7 @@ static BOOL ks999_installHooks(void) {
             installedSettings = YES;
         }
     }
-    return installedSidebar && installedSettings && installedSplash && installedCubeBottomBar && installedViewports && installedFeaturedAds && installedLivePreview && installedFollowDetail;
+    return installedSidebar && installedSettings && installedSplash && installedCubeBottomBar && installedViewports && installedFeaturedAds && installedLivePreview && installedFollowDetail && installedQuicksilver;
 }
 
 static void ks999_imageAdded(const struct mach_header *header, intptr_t slide) {
@@ -200,6 +202,7 @@ static void ks999_imageAdded(const struct mach_header *header, intptr_t slide) {
         ks999_installFeaturedAdHooks();
         ks999_installLivePreviewHooks();
         ks999_installFollowDetailHooks();
+        ks999_installQuicksilverHooks();
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         if (ks999_installHooks()) return;

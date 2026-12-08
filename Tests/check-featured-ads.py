@@ -41,7 +41,7 @@ class FeaturedAdContracts(unittest.TestCase):
         install=M.split('static BOOL ks999_installHooks(void)',1)[1]
         self.assertLess(ctor.index('ks999_installFeaturedAdHooks();'),ctor.index('dispatch_async('))
         self.assertLess(install.index('ks999_installFeaturedAdHooks();'),install.index('ks999_nativeSettingsAvailable()'))
-        self.assertIn('&& installedFeaturedAds && installedLivePreview && installedFollowDetail;',install)
+        self.assertIn('&& installedFeaturedAds && installedLivePreview && installedFollowDetail && installedQuicksilver;',install)
     def test_switch_persistent_default_off_no_registered_defaults(self):
         self.assertIn('KS999FeaturedAdFilterKey = @"com.ygxmm.ks999.filter_featured_ads";',F)
         self.assertIn('boolForKey:KS999FeaturedAdFilterKey',F)
