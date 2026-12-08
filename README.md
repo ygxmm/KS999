@@ -2,7 +2,7 @@
 
 KS999 是面向快手的独立 iOS 插件，由 **ygxmm** 维护，代码由 AI 编写。它在快手现有设置中提供广告过滤、全屏画面及底栏相关选项，采用 [MIT 许可证](LICENSE)，与快手官方无关联。
 
-[下载发布包](https://github.com/ygxmm/KS999/releases/latest) · [报告问题](https://github.com/ygxmm/KS999/issues) · [构建说明](docs/BUILD.md)
+[下载发布包](https://github.com/ygxmm/KS999/releases/latest) · [报告问题](https://github.com/ygxmm/KS999/issues) · [构建说明](docs/BUILD.md) · [支持项目](docs/SUPPORT.md)
 
 ## 安装与入口
 
@@ -47,6 +47,12 @@ KS999 是面向快手的独立 iOS 插件，由 **ygxmm** 维护，代码由 AI 
 请提供快手版本、KS999 版本、iOS／越狱环境及复现步骤。界面问题可附短录屏，并遮挡账号、消息与其他私人信息。[提交 Issue](https://github.com/ygxmm/KS999/issues)
 
 项目不包含快手安装包、宿主二进制或全量私有头文件。请仅在自己拥有或获准的环境中使用和研究，遵守适用法律与平台规则。[支持与反馈](docs/SUPPORT.md)
+
+## 支持项目
+
+KS999 的下载、使用和公开更新始终免费。喜欢这个项目，可以给仓库点个 Star、提交能复现的问题或贡献代码；也可以在预算允许时，通过微信自愿赞赏维护者。赞赏不附带付费解锁、专属版本或更新承诺。
+
+[查看赞赏说明及微信赞赏码](docs/SUPPORT.md)
 
 ## 许可证
 
