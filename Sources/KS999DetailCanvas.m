@@ -4,6 +4,7 @@
 #import "KS999DetailLayoutPolicy.h"
 #import "KS999DetailPresentationPolicy.h"
 #import "KS999Config.h"
+#import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
 
 // 兼容既有接线函数名；旧Follow专用实现已移出Sources，只保留这一位写入协调者。
@@ -598,10 +599,23 @@ static void ks999_detailBarsForPage(KS999KwaiFollowBrowse *page) {
 @end
 @implementation KS999DetailShadeProperty
 @end
+@interface KS999DetailGradientProperty : NSObject
+@property (nonatomic, weak) UIView *view;
+@property (nonatomic, weak) UIView *host;
+@property (nonatomic, weak) UIWindow *window;
+@property (nonatomic, weak) CAGradientLayer *layer;
+@property (nonatomic, weak) KS999KwaiFollowDetail *detail;
+@property (nonatomic) float nativeOpacity;
+@property (nonatomic) BOOL owned;
+@property (nonatomic) BOOL yielded;
+@end
+@implementation KS999DetailGradientProperty
+@end
 @interface KS999DetailShadeState : NSObject
 @property (nonatomic, weak) KS999KwaiFollowDetail *detail;
 @property (nonatomic, weak) UIView *host;
 @property (nonatomic, copy) NSArray<KS999DetailShadeProperty *> *properties;
+@property (nonatomic, copy) NSArray<KS999DetailGradientProperty *> *gradients;
 @end
 @implementation KS999DetailShadeState
 @end
@@ -649,64 +663,165 @@ static BOOL ks999_detailShadeClearable(KS999KwaiFollowDetail *detail) {
     return ks999_detailOrdinaryMedia(photo,photo.view) && ![photo useDuoContentLayout] &&
         ![photo useAdPhotoLayout] && ![photo useProfileStateLayout];
 }
+// 只认已取证的宿主直属、竖向黑到透明、下缘贴原生底栏的渐变；不按类名全局清除。
+static CAGradientLayer *ks999_detailBottomGradient(UIView *view, UIView *host, CGFloat bottom) {
+    if (!host.window || view.superview != host || view.window != host.window ||
+        !ks999_detailClass(view,"KSGradientView") || ![view.layer isKindOfClass:CAGradientLayer.class] ||
+        !CGAffineTransformIsIdentity(view.transform)) return nil;
+    const CGSize size = host.bounds.size;
+    const CGRect frame = view.frame;
+    if (!isfinite(bottom) || bottom < 8.0 || bottom > size.height / 3.0 ||
+        !isfinite(frame.origin.y) || !isfinite(frame.size.height) || frame.origin.y < 0.0 ||
+        frame.size.height < 8.0 || frame.size.height > size.height / 3.0 ||
+        !ks999_detailCanvasNear(frame.origin.x,0.0) ||
+        !ks999_detailCanvasNear(frame.size.width,size.width) ||
+        !ks999_detailCanvasNear(CGRectGetMaxY(frame),size.height - bottom)) return nil;
+    CAGradientLayer *layer = (id)view.layer;
+    if (!isfinite(layer.opacity) || layer.opacity < 0.0f || layer.opacity > 1.0f ||
+        !(fabs(layer.startPoint.x) <= .001 && fabs(layer.startPoint.y - 1.0) <= .001 &&
+          fabs(layer.endPoint.x) <= .001 && fabs(layer.endPoint.y) <= .001)) return nil;
+    NSArray *colors = layer.colors;
+    if (colors.count != 2) return nil;
+    CGColorRef first = (__bridge CGColorRef)colors[0], last = (__bridge CGColorRef)colors[1];
+    if (!first || !last) return nil;
+    const CGFloat alpha = CGColorGetAlpha(first);
+    const CGFloat *parts = CGColorGetComponents(first);
+    const size_t count = CGColorGetNumberOfComponents(first);
+    if (!parts || !(alpha > .01 && alpha <= .5) || !(CGColorGetAlpha(last) <= .001)) return nil;
+    if (count == 2) { if (!(parts[0] >= 0.0 && parts[0] < .3)) return nil; }
+    else if (count >= 4) { if (!(parts[0] >= 0.0 && parts[0] < .3 &&
+                               parts[1] >= 0.0 && parts[1] < .3 &&
+                               parts[2] >= 0.0 && parts[2] < .3)) return nil; }
+    else return nil;
+    NSArray<NSNumber *> *locations = layer.locations;
+    if (locations.count && (locations.count != 2 ||
+        ![locations[0] isKindOfClass:NSNumber.class] || ![locations[1] isKindOfClass:NSNumber.class] ||
+        !(fabs(locations[0].doubleValue) <= .001 && fabs(locations[1].doubleValue - 1.0) <= .001))) return nil;
+    return layer;
+}
+static BOOL ks999_detailGradientSame(KS999DetailGradientProperty *property) {
+    UIView *view = property.view, *host = property.host;
+    return view && host && property.layer && property.detail.viewIfLoaded == host &&
+        view.superview == host && view.layer == property.layer &&
+        view.window == host.window && (!host.window || host.window == property.window);
+}
+static void ks999_detailSetGradientOpacity(CAGradientLayer *layer, float opacity) {
+    if (!layer || layer.opacity == opacity) return;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    @try { layer.opacity = opacity; }
+    @finally { [CATransaction commit]; }
+}
+static void ks999_detailRestoreGradient(KS999DetailGradientProperty *property) {
+    if (property.owned && !property.yielded && ks999_detailGradientSame(property) &&
+        property.layer.opacity == 0.0f)
+        ks999_detailSetGradientOpacity(property.layer,property.nativeOpacity);
+    property.owned = NO;
+}
+static KS999DetailGradientProperty *ks999_detailUpdateGradient(UIView *view, UIView *host,
+        CGFloat bottom, KS999DetailShadeState *state, BOOL nativeColorUpdate) {
+    KS999DetailGradientProperty *property = nil;
+    for (KS999DetailGradientProperty *candidate in state.gradients)
+        if (candidate.view == view) { property = candidate; break; }
+    if (property && !ks999_detailGradientSame(property)) return nil;
+    CAGradientLayer *layer = ks999_detailBottomGradient(view,host,bottom);
+    if (!layer) { if (property) ks999_detailRestoreGradient(property); return nil; }
+    if (!property) {
+        if (layer.opacity == 0.0f) return nil; // 原生本来不可见，不占有它。
+        property = [KS999DetailGradientProperty new];
+        property.view = view; property.host = host; property.window = host.window; property.layer = layer;
+        property.detail = state.detail;
+        property.nativeOpacity = layer.opacity;
+    } else if (nativeColorUpdate) {
+        // 仅已知原生换色事件允许更新基线并重新取得所有权；普通布局遇外部改值让步。
+        if (layer.opacity != 0.0f || !property.owned) property.nativeOpacity = layer.opacity;
+        property.yielded = NO;
+    } else if (property.owned && layer.opacity != 0.0f) {
+        property.yielded = YES; property.owned = NO;
+    }
+    if (property.yielded) return property;
+    if (!property.owned && layer.opacity == 0.0f) return nil;
+    property.owned = YES;
+    ks999_detailSetGradientOpacity(layer,0.0f);
+    return property;
+}
 static void ks999_detailRestoreShade(UIView *host) {
     KS999DetailShadeState *state = host ? objc_getAssociatedObject(host,&ks999_detailShadeKey) : nil;
     if (!state) return;
     for (KS999DetailShadeProperty *property in state.properties)
         if (property.view && property.owned && [property.view.backgroundColor isEqual:UIColor.clearColor])
             property.view.backgroundColor = property.nativeColor;
+    for (KS999DetailGradientProperty *property in state.gradients) ks999_detailRestoreGradient(property);
     objc_setAssociatedObject(host,&ks999_detailShadeKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [ks999_detailShadeHosts removeObject:host];
 }
-static void ks999_detailClearShade(KS999KwaiFollowDetail *detail) {
+static KS999DetailShadeProperty *ks999_detailUpdateBackdrop(UIView *view, CGRect rect,
+        KS999DetailShadeState *state) {
+    KS999DetailShadeProperty *property = nil;
+    for (KS999DetailShadeProperty *candidate in state.properties)
+        if (candidate.view == view) { property = candidate; break; }
+    if (!ks999_detailRect(view.frame,rect)) {
+        if (property && property.owned && [view.backgroundColor isEqual:UIColor.clearColor])
+            view.backgroundColor = property.nativeColor;
+        return nil;
+    }
+    if (!property && !ks999_detailDarkBackdrop(view.backgroundColor)) return nil;
+    if (!property) {
+        property = [KS999DetailShadeProperty new];
+        property.view = view;
+        property.nativeColor = view.backgroundColor ?: UIColor.clearColor;
+    } else if (property.owned && view.backgroundColor && ![view.backgroundColor isEqual:UIColor.clearColor] &&
+               ![view.backgroundColor isEqual:property.nativeColor]) {
+        // 原生按新卡片重新计算固定色时记录新基线，继续清空。
+        property.nativeColor = view.backgroundColor;
+    }
+    property.owned = YES;
+    if (![view.backgroundColor isEqual:UIColor.clearColor]) view.backgroundColor = UIColor.clearColor;
+    return property;
+}
+static void ks999_detailClearShade(KS999KwaiFollowDetail *detail, BOOL nativeColorUpdate) {
     UIView *host = detail.viewIfLoaded;
     KS999KwaiFollowBrowse *page = nil;
     if (!host || !ks999_detailShadePage(detail,&page)) return;
     const CGFloat bottom = page.layoutConfig.bottomTabBarHeight;
     const CGSize size = host.bounds.size;
-    if (!isfinite(bottom) || bottom < 8.0 || bottom > size.height / 3.0) return;
+    if (!isfinite(bottom) || bottom < 8.0 || bottom > size.height / 3.0) {
+        ks999_detailRestoreShade(host); return;
+    }
     const CGRect rect = CGRectMake(0,size.height - bottom,size.width,bottom);
     KS999DetailShadeState *state = objc_getAssociatedObject(host,&ks999_detailShadeKey);
     if (!state) state = [KS999DetailShadeState new];
     state.detail = detail; state.host = host;
-    NSMutableArray *properties = [NSMutableArray array];
+    NSMutableArray *properties = [NSMutableArray array], *gradients = [NSMutableArray array];
+    // 只遍历宿主直接子视图；两种遮罩共享入口、状态与退出路径。
     for (UIView *view in host.subviews) {
-        KS999DetailShadeProperty *property = nil;
-        for (KS999DetailShadeProperty *candidate in state.properties)
-            if (candidate.view == view) { property = candidate; break; }
-        if (!ks999_detailRect(view.frame,rect)) {
-            if (property && property.owned && [view.backgroundColor isEqual:UIColor.clearColor])
-                view.backgroundColor = property.nativeColor;
-            continue;
-        }
-        if (!property && !ks999_detailDarkBackdrop(view.backgroundColor)) continue;
-        if (!property) {
-            property = [KS999DetailShadeProperty new];
-            property.view = view;
-            property.nativeColor = view.backgroundColor ?: UIColor.clearColor;
-        } else if (property.owned && view.backgroundColor && ![view.backgroundColor isEqual:UIColor.clearColor] &&
-                   ![view.backgroundColor isEqual:property.nativeColor]) {
-            // 原生按新卡片重新计算固定色时记录新基线，继续清空。
-            property.nativeColor = view.backgroundColor;
-        }
-        property.owned = YES;
-        [properties addObject:property];
-        if (![view.backgroundColor isEqual:UIColor.clearColor]) view.backgroundColor = UIColor.clearColor;
+        KS999DetailShadeProperty *backdrop = ks999_detailUpdateBackdrop(view,rect,state);
+        if (backdrop) [properties addObject:backdrop];
+        KS999DetailGradientProperty *gradient = ks999_detailUpdateGradient(view,host,bottom,state,nativeColorUpdate);
+        if (gradient) [gradients addObject:gradient];
     }
-    state.properties = properties;
+    for (KS999DetailGradientProperty *previous in state.gradients)
+        if (![gradients containsObject:previous]) ks999_detailRestoreGradient(previous);
+    state.properties = properties; state.gradients = gradients;
     objc_setAssociatedObject(host,&ks999_detailShadeKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     if (!ks999_detailShadeHosts) ks999_detailShadeHosts = [NSHashTable weakObjectsHashTable];
     [ks999_detailShadeHosts addObject:host];
 }
-void ks999_reconcileDetailShade(UIViewController *value) {
+static void ks999_detailReconcileShade(UIViewController *value, BOOL nativeColorUpdate) {
     if (!NSThread.isMainThread || ks999_detailShadeReconciling ||
         !ks999_detailClass(value,"KSTabBarNewSlideFeedViewController")) return;
     KS999KwaiFollowDetail *detail = (id)value;
     ks999_detailShadeReconciling = YES;
     @try {
-        if (ks999_detailShadeClearable(detail)) ks999_detailClearShade(detail);
-        else if (ks999_detailShadeExit(detail)) ks999_detailRestoreShade(detail.viewIfLoaded);
+        if (ks999_detailShadeClearable(detail)) ks999_detailClearShade(detail,nativeColorUpdate);
+        else ks999_detailRestoreShade(detail.viewIfLoaded);
     } @finally { ks999_detailShadeReconciling = NO; }
+}
+void ks999_reconcileDetailShade(UIViewController *value) {
+    ks999_detailReconcileShade(value,NO);
+}
+void ks999_reconcileDetailShadeAfterNativeColor(UIViewController *value) {
+    ks999_detailReconcileShade(value,YES);
 }
 void ks999_restoreDetailShades(void) {
     if (!NSThread.isMainThread || ks999_detailShadeReconciling) return;

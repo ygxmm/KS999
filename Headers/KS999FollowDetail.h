@@ -11,6 +11,7 @@ FOUNDATION_EXPORT void ks999_refreshFollowDetails(void);
 FOUNDATION_EXPORT void ks999_updateDetailInput(UIView *input, BOOL nativeColors, dispatch_block_t nativeUpdate);
 FOUNDATION_EXPORT void ks999_updateDetailBottom(id component, BOOL nativeColors, dispatch_block_t nativeUpdate);
 FOUNDATION_EXPORT void ks999_reconcileDetailShade(UIViewController *detail);
+FOUNDATION_EXPORT void ks999_reconcileDetailShadeAfterNativeColor(UIViewController *detail);
 FOUNDATION_EXPORT void ks999_restoreDetailShades(void);
 
 @class KS999KwaiDetailContext;

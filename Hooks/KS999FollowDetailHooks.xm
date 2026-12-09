@@ -41,7 +41,7 @@
 
 - (void)p_applyFixedColorViewBackgroundWithReason:(id)reason {
     %orig(reason);
-    ks999_reconcileDetailShade(self);
+    ks999_reconcileDetailShadeAfterNativeColor(self);
 }
 
 %end

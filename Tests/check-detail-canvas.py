@@ -16,7 +16,7 @@ class CanvasContracts(unittest.TestCase):
             'ks999_detailRestoreShade(detail.viewIfLoaded)','if (![view.backgroundColor isEqual:UIColor.clearColor])'):
    self.assertIn(x,b)
   self.assertIn('p_applyFixedColorViewBackgroundWithReason:',H)
-  self.assertEqual(H.count('ks999_reconcileDetailShade(self);'),1)
+  self.assertEqual(H.count('ks999_reconcileDetailShadeAfterNativeColor(self);'),1)
   self.assertEqual(S.count('void ks999_reconcileDetailShade('),1)
   self.assertEqual(S.count('void ks999_restoreDetailShades('),1)
  def test_old_writer_replaced_not_stacked(self):
