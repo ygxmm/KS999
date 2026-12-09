@@ -71,7 +71,8 @@ FOUNDATION_EXPORT void ks999_restoreDetailShades(void);
 @property (nonatomic, readonly) UIView *displayView;
 @property (nonatomic, readonly) UIView *containerView;
 @property (nonatomic, readonly) KS999KwaiDetailContext *factoryContext;
-@property (nonatomic, readonly) BOOL commentPanelOpenning;
+@property (nonatomic, readonly) UIViewController *currentViewController;
+@property (nonatomic, readonly) KS999KwaiFollowDetail *detailViewController;
 @property (nonatomic, readonly) BOOL isShowingSlideCommentView;
 - (UIColor *)_backgroundViewBackgroundColorForFeed:(id)feed;
 @end

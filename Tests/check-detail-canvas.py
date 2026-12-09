@@ -180,8 +180,12 @@ class CanvasContracts(unittest.TestCase):
   self.assertEqual(S.count('else if (nativeUpdate) ks999_detailPrepareNativeHidden(s);'),2)
   self.assertEqual(S.count('@finally { ks999_detailBarNativeDepth--;s.updating=NO; }'),2)
  def test_comment_and_voice_excluded(self):
-  for x in ('!c.commentPanelOpenning','!c.isShowingSlideCommentView','!fake.isCommentPanelScene','!fake.isVoiceInputState','[detail isInCommentVideoZoomingMode]'):
-   self.assertIn(x,S)
+  idle=part('static BOOL ks999_detailInputIdle(', 'static void ks999_detailReconcileBar(')
+  for x in ('!c.isShowingSlideCommentView','!fake.isCommentPanelScene','!fake.isVoiceInputState',
+            '!detail.updatingContentLayout','![detail isInCommentVideoZoomingMode]',
+            '![detail isVideoZoomingModeUsed]','!detail.isInZoomInCleanScreenMode'):
+   self.assertIn(x,idle)
+  self.assertNotIn('c.commentPanelOpenning',idle)
  def test_restore_background_even_if_input_binding_changes(self):
   b=part('static KS999DetailBarRestoreFacts ks999_detailBarRestoreFacts(', 'static void ks999_detailRestoreBar(')
   self.assertIn('p.outerBackground ? c.backgroundView==v : c.backgroundView==s.background',b)
