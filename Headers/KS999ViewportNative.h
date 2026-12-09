@@ -26,6 +26,7 @@
 - (NSArray<UIView *> *)cellsOnTableView;
 - (UIEdgeInsets)superInsets;
 - (void)iterateToUpdateViewFrames;
+- (void)updateLayoutWithItems:(id)items majorDirection:(unsigned long long)direction mapTable:(id)mapTable;
 - (id)mortiseController;
 - (UIViewController *)viewController;
 - (UICollectionView *)collectionView;

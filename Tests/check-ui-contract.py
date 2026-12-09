@@ -60,6 +60,7 @@ class UIContracts(unittest.TestCase):
             ('KS999KwaiMallRoot','p_layoutRootForHost:'),
             ('KS999KwaiMallContainer','viewDidLayoutSubviews'),
             ('KS999KwaiControlManager','iterateToUpdateViewFrames'),
+            ('KS999KwaiControlManager','updateLayoutWithItems:majorDirection:mapTable:'),
             ('KS999KwaiControlContext','superInsets'),
             ('KS999KwaiNearby','viewDidLayoutSubviews'),
             ('KS999KwaiLocalLife','uiManagerDidPerformMounting:'),
@@ -349,6 +350,21 @@ class UIContracts(unittest.TestCase):
             self.assertIn(contract, code)
         self.assertNotIn('setSuperInsets:', code)
         self.assertNotIn('setSlideVCSize:', code)
+
+    def test_single_item_and_full_layout_share_the_existing_inset_scope(self):
+        hooks = (P/'Hooks/KS999ViewportHooks.xm').read_text()
+        code = (P/'Sources/KS999Viewports.m').read_text()
+        manager = hooks.split('%hook KS999KwaiControlManager', 1)[1].split('%end', 1)[0]
+        self.assertIn('- (void)updateLayoutWithItems:(id)items majorDirection:(unsigned long long)direction mapTable:(id)mapTable {\n'
+                      '    ks999_runPlayerControlsLayout(self, ^{ %orig(items, direction, mapTable); });\n}', manager)
+        self.assertEqual(manager.count('ks999_runPlayerControlsLayout('), 2)
+        install = hooks.split('if (feed && !controls) {', 1)[1].split('if (feed && !adControls)', 1)[0]
+        self.assertLess(install.index('"v40@0:8@16Q24@32"'), install.index('%init('))
+        scope = code.split('void ks999_runPlayerControlsLayout(', 1)[1].split('void ks999_restoreAdPlayerControls(', 1)[0]
+        self.assertIn('manager == ks999_playerLayoutManager && context && context == ks999_playerLayoutContext', scope)
+        self.assertIn('ks999_playerLayoutManager = record ? manager : nil;', scope)
+        self.assertIn('@finally {\n        ks999_playerLayoutManager = previousManager;', scope)
+        self.assertEqual(code.count('nativeInsets.bottom = ks999_playerBottomInset('), 1)
 
     def test_cold_root_reconciles_bar_after_layout_without_waiting_for_settings(self):
         ctor = H.split('%ctor {', 1)[1]

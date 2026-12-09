@@ -17,6 +17,7 @@ static char ks999_failedFeaturedMediaLayoutKey;
 // 仅在主线程同步调用原生布局时有效。
 static id ks999_mallLayoutPage;
 static CGFloat ks999_mallLayoutBarHeight;
+static id ks999_playerLayoutManager;
 static id ks999_playerLayoutContext;
 static CGFloat ks999_playerNativeHeight;
 static CGFloat ks999_playerFullHeight;
@@ -532,17 +533,24 @@ static KS999FeedViewport *ks999_playerViewport(id manager, id context) {
 void ks999_runPlayerControlsLayout(id manager, dispatch_block_t nativeLayout) {
     if (!NSThread.isMainThread) { nativeLayout(); return; }
     id context = [manager respondsToSelector:@selector(context)] ? [manager context] : nil;
+    if (manager == ks999_playerLayoutManager && context && context == ks999_playerLayoutContext) {
+        nativeLayout();
+        return;
+    }
     KS999FeedViewport *record = ks999_isBottomBarTransparentEnabled() ? ks999_playerViewport(manager, context) : nil;
     if (!record && !ks999_playerLayoutContext) { nativeLayout(); return; }
+    id previousManager = ks999_playerLayoutManager;
     id previousContext = ks999_playerLayoutContext;
     const CGFloat previousNative = ks999_playerNativeHeight;
     const CGFloat previousFull = ks999_playerFullHeight;
+    ks999_playerLayoutManager = record ? manager : nil;
     ks999_playerLayoutContext = record ? context : nil;
     ks999_playerNativeHeight = record ? record.nativeSize.height : 0;
     ks999_playerFullHeight = record ? record.appliedSize.height : 0;
     @try {
         nativeLayout();
     } @finally {
+        ks999_playerLayoutManager = previousManager;
         ks999_playerLayoutContext = previousContext;
         ks999_playerNativeHeight = previousNative;
         ks999_playerFullHeight = previousFull;

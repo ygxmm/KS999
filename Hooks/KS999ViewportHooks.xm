@@ -1,4 +1,5 @@
 #import <objc/runtime.h>
+#import <string.h>
 #import "KS999Viewports.h"
 #import "KS999BottomBar.h"
 #import "KS999FollowDetail.h"
@@ -136,6 +137,11 @@ static void ks999_requestViewportForScroll(UIScrollView *scroll) {
 - (void)iterateToUpdateViewFrames {
     ks999_runPlayerControlsLayout(self, ^{ %orig; });
 }
+
+// 单项更新会直接调用分组布局，沿用完整排版的底边预留。
+- (void)updateLayoutWithItems:(id)items majorDirection:(unsigned long long)direction mapTable:(id)mapTable {
+    ks999_runPlayerControlsLayout(self, ^{ %orig(items, direction, mapTable); });
+}
 %end
 %hook KS999KwaiControlContext
 - (UIEdgeInsets)superInsets {
@@ -227,7 +233,9 @@ BOOL ks999_installViewportHooks(void) {
     if (feed && !controls) {
         Class manager = objc_lookUpClass("KSTangramLayoutManager");
         Class context = objc_lookUpClass("KSTangramSlideLayoutContext");
-        if (manager && context && class_getInstanceMethod(manager, @selector(iterateToUpdateViewFrames)) &&
+        Method entry = class_getInstanceMethod(manager, @selector(updateLayoutWithItems:majorDirection:mapTable:));
+        if (manager && context && entry && !strcmp(method_getTypeEncoding(entry), "v40@0:8@16Q24@32") &&
+            class_getInstanceMethod(manager, @selector(iterateToUpdateViewFrames)) &&
             class_getInstanceMethod(manager, @selector(context)) && class_getInstanceMethod(context, @selector(superInsets))) {
             %init(KS999ViewportPlayerControls, KS999KwaiControlManager = manager,
                                               KS999KwaiControlContext = context);
