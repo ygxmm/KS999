@@ -41,9 +41,18 @@
 
 - (void)p_applyFixedColorViewBackgroundWithReason:(id)reason {
     %orig(reason);
-    ks999_reconcileDetailShadeAfterNativeColor(self);
+    ks999_reconcileDetailShade(self);
 }
 
+%end
+%end
+
+// 实测同版原生渐变高度事务；只在该组件原生计算结束后接入唯一协调器。
+%group KS999FollowDetailGradient
+%hook KS999KwaiDetailGradient
+- (void)_updateGradientViewHeight {
+    ks999_runDetailGradientLayout(self, ^{ %orig; });
+}
 %end
 %end
 
@@ -68,6 +77,7 @@ BOOL ks999_installFollowDetailHooks(void) {
     Class container = objc_lookUpClass("KSCommentFakeInputViewContainer");
     Class input = objc_lookUpClass("KSSlideFeedPhotoLayoutConfig");
     Class detail = objc_lookUpClass("KSTabBarNewSlideFeedViewController");
+    Class gradient = objc_lookUpClass("KSSlideGradientComponent");
     Method refresh = class_getInstanceMethod(fake, @selector(refreshBackgroundAndSeparatorColorsForTraitCollection:isVideoDarkStyle:));
     char arg[64]={0},ret[64]={0};
     if (!refresh || method_getNumberOfArguments(refresh)!=4) return NO;
@@ -91,6 +101,12 @@ BOOL ks999_installFollowDetailHooks(void) {
     if (detail && ks999_followMethod(class_getInstanceMethod(detail,
             @selector(p_applyFixedColorViewBackgroundWithReason:)), 3, @encode(void))) {
         %init(KS999FollowDetailShade, KS999KwaiFollowDetail = detail);
+    }
+    if (gradient && ks999_followMethod(class_getInstanceMethod(gradient,
+            @selector(_updateGradientViewHeight)), 2, @encode(void)) &&
+        ks999_followMethod(class_getInstanceMethod(gradient,@selector(containerView)), 2, @encode(id)) &&
+        ks999_followMethod(class_getInstanceMethod(gradient,@selector(bottomGradientView)), 2, @encode(id))) {
+        %init(KS999FollowDetailGradient, KS999KwaiDetailGradient = gradient);
     }
     installed = YES;
     return YES;

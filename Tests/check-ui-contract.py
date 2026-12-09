@@ -76,6 +76,7 @@ class UIContracts(unittest.TestCase):
             ('KS999KwaiCommentInput','refreshBackgroundAndSeparatorColorsForTraitCollection:isVideoDarkStyle:'),
             ('KS999KwaiFeaturedDetail','viewDidLayoutSubviews'),
             ('KS999KwaiFollowDetail','p_applyFixedColorViewBackgroundWithReason:'),
+            ('KS999KwaiDetailGradient','_updateGradientViewHeight'),
             ('KS999KwaiQuicksilver','createPhotoLayoutInfoBy:'),
             ('KS999KwaiQuicksilver','setupBottomBar'),
             ('KS999KwaiVideoTable','scrollViewDidEndDragging:willDecelerate:'),

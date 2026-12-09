@@ -16,7 +16,7 @@ class CanvasContracts(unittest.TestCase):
             'ks999_detailRestoreShade(detail.viewIfLoaded)','if (![view.backgroundColor isEqual:UIColor.clearColor])'):
    self.assertIn(x,b)
   self.assertIn('p_applyFixedColorViewBackgroundWithReason:',H)
-  self.assertEqual(H.count('ks999_reconcileDetailShadeAfterNativeColor(self);'),1)
+  self.assertEqual(H.count('ks999_reconcileDetailShade(self);'),1)
   self.assertEqual(S.count('void ks999_reconcileDetailShade('),1)
   self.assertEqual(S.count('void ks999_restoreDetailShades('),1)
  def test_old_writer_replaced_not_stacked(self):
@@ -44,7 +44,7 @@ class CanvasContracts(unittest.TestCase):
    self.assertIn(x,b)
   self.assertNotRegex(b,r'isGif|isAnimated|photoType\s*==')
  def test_originals_once_and_no_global_hook(self):
-  self.assertEqual(H.count('%orig'),8)
+  self.assertEqual(H.count('%orig'),9)
   self.assertNotIn('%hook UIView',H)
   self.assertNotIn('%hook CALayer',H)
   self.assertNotIn('- (UIColor *)_backgroundViewBackgroundColorForFeed:',H)
@@ -102,12 +102,15 @@ class CanvasContracts(unittest.TestCase):
   flight=part('static BOOL ks999_detailPagingInFlight(', 'static BOOL ks999_detailCellMatchesPagingTarget(')
   self.assertNotIn('isDispatchingLifeCycle',flight)
  def test_ui_not_written_and_world_geometry_checked(self):
-  # 仅豁免已证启动scope内唯一临时输入，不放行任何真实视图或详情尺寸写入。
+  # 两项精确例外分别由独立合同核验：启动临时输入、原生拥有者唯一渐变矩形写者。
   quick=part('if (ks999_quicksilverPhotoScopeActive())', 'if (!ks999_detailClass(result,')
   self.assertIn('ks999_planQuicksilverPhotoInput(config,model,result,&target)',quick)
   self.assertIn('input.slideVCSize=target;',quick)
   self.assertEqual(S.count('input.slideVCSize=target;'),1)
-  unchanged=S.replace('input.slideVCSize=target;','/* 启动临时输入唯一例外 */',1)
+  self.assertEqual(S.count('view.frame = frame;'),1)
+  writer=part('static void ks999_detailSetGradientFrame(', 'static void ks999_detailRestoreGradient(')
+  self.assertIn('view.frame = frame;',writer)
+  unchanged=S.replace('input.slideVCSize=target;','/* 启动临时输入唯一例外 */',1).replace('view.frame = frame;','/* 唯一渐变矩形写者 */',1)
   for pattern in (r'\b(?:v|view|node|input|fake|bg|table|b\.(?:host|media|player|pagesView)|g\.view)\.(?:frame|bounds|contentOffset|contentSize|transform|browseVCSize|slideVCSize)\s*=',r'setFrame:|setBounds:|setContentOffset:|dispatch_after|NSTimer'):
    self.assertNotRegex(unchanged,pattern)
   for x in ('g.windowFrame=[v convertRect:v.bounds toView:b.window]','g.view.window!=g.window','ks999_detailRect(g.view.bounds,g.bounds)','[g.view convertRect:g.view.bounds toView:g.window],g.windowFrame','[node isKindOfClass:UILabel.class]','[node isKindOfClass:UIControl.class]'):

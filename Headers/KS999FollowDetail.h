@@ -11,7 +11,7 @@ FOUNDATION_EXPORT void ks999_refreshFollowDetails(void);
 FOUNDATION_EXPORT void ks999_updateDetailInput(UIView *input, BOOL nativeColors, dispatch_block_t nativeUpdate);
 FOUNDATION_EXPORT void ks999_updateDetailBottom(id component, BOOL nativeColors, dispatch_block_t nativeUpdate);
 FOUNDATION_EXPORT void ks999_reconcileDetailShade(UIViewController *detail);
-FOUNDATION_EXPORT void ks999_reconcileDetailShadeAfterNativeColor(UIViewController *detail);
+FOUNDATION_EXPORT void ks999_runDetailGradientLayout(id component, dispatch_block_t nativeLayout);
 FOUNDATION_EXPORT void ks999_restoreDetailShades(void);
 
 @class KS999KwaiDetailContext;
@@ -37,6 +37,13 @@ FOUNDATION_EXPORT void ks999_restoreDetailShades(void);
 @end
 @interface KS999KwaiFollowDetail : KS999KwaiFeaturedDetail
 @property (nonatomic, readonly) id viewModel;
+@property (nonatomic, readonly) KS999KwaiDetailComponentManager *componentManager;
+@end
+// 取自同版 KSSlideGradientComponent.h；运行态已核 _updateGradientViewHeight 的 v16@0:8。
+@interface KS999KwaiDetailGradient : NSObject
+@property (nonatomic, readonly) UIView *containerView;
+@property (nonatomic, readonly) UIView *bottomGradientView;
+- (void)_updateGradientViewHeight;
 @end
 @interface KS999KwaiPhotoComponent (KS999FollowGeometry)
 @property (nonatomic, readonly) UIView *photoPagesView;
