@@ -203,7 +203,7 @@ static NSArray *ks999_detailControls(KS999DetailBinding *b) {
         id view=((id(*)(id,SEL))method_getImplementation(m))(b.photo,s);
         if ([view isKindOfClass:UIView.class] && view!=b.media && ![views containsObject:view]) [views addObject:view];
     }
-    if (views.count>100) return nil;
+    if (views.count>512) return nil;
     for (UIView *v in views) {
         if (v==b.media || v==b.player || v==b.pagesView) continue;
         KS999DetailControlGeometry *g=[KS999DetailControlGeometry new];

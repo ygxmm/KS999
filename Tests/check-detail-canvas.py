@@ -107,6 +107,25 @@ class CanvasContracts(unittest.TestCase):
   self.assertIn('ks999_detailNativeReset(value);return;',b)
   self.assertIn('ks999_detailRejectedKey,b',b)
   self.assertNotIn('controls.frame',b)
+ def test_control_snapshot_budget_accepts_the_observed_102_view_card(self):
+  # Source-level regression: it does not execute Objective-C or UIKit.
+  body=part('static NSArray *ks999_detailControls(', 'static BOOL ks999_detailControlsEqual(')
+  budget=re.search(r'if \(views\.count>(\d+)\) return nil;',body)
+  self.assertIsNotNone(budget)
+  limit=int(budget.group(1))
+  self.assertGreaterEqual(limit,102, 'the observed current card was rejected before fullscreen normalization')
+  self.assertLessEqual(limit,512, 'snapshot work must remain bounded')
+  for count in (99,100,101,102,103,512):
+   with self.subTest(views=count): self.assertFalse(count>limit)
+  self.assertTrue(513>limit)
+  self.assertIn('while (pending.count && inspected++<512)',body)
+  self.assertIn('if (pending.count) return nil;',body)
+  self.assertIn('if (v.window!=b.window) return nil;',body)
+  self.assertIn('if (v==b.media || v==b.player || v==b.pagesView) continue;',body)
+  apply=part('void ks999_runFollowPhotoLayout(', 'id ks999_buildFollowPhotoConfig(')
+  self.assertIn('NSArray *controls=b?ks999_detailControls(b):nil;',apply)
+  self.assertIn('scope=(b && controls)?[KS999DetailScope new]:nil;',apply)
+  self.assertIn('if (!ks999_detailControlsEqual(controls))',apply)
  def test_same_info_and_geometry_before_restore(self):
   b=part('static BOOL ks999_detailOwnsMedia(', 'void ks999_runFollowPhotoLayout(')
   for x in ('b.photo.photoLayoutInfo==s.info','s.photoFrame','s.mediaFrame','s.playerFrame','s.pagesFrame','BOOL restore=ks999_detailOwnsMedia(s)','if (restore) ks999_detailNativeReset(photo)'):
