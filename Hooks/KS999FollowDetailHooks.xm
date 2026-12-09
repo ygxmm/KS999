@@ -36,6 +36,17 @@
 %end
 %end
 
+%group KS999FollowDetailShade
+%hook KS999KwaiFollowDetail
+
+- (void)p_applyFixedColorViewBackgroundWithReason:(id)reason {
+    %orig(reason);
+    ks999_reconcileDetailShade(self);
+}
+
+%end
+%end
+
 static BOOL ks999_followMethod(Method method, unsigned count, const char *result) {
     if (!method || method_getNumberOfArguments(method) != count) return NO;
     char type[128] = {0};
@@ -56,6 +67,7 @@ BOOL ks999_installFollowDetailHooks(void) {
     Class fake = objc_lookUpClass("KSTabCommentFakeInputView");
     Class container = objc_lookUpClass("KSCommentFakeInputViewContainer");
     Class input = objc_lookUpClass("KSSlideFeedPhotoLayoutConfig");
+    Class detail = objc_lookUpClass("KSTabBarNewSlideFeedViewController");
     Method refresh = class_getInstanceMethod(fake, @selector(refreshBackgroundAndSeparatorColorsForTraitCollection:isVideoDarkStyle:));
     char arg[64]={0},ret[64]={0};
     if (!refresh || method_getNumberOfArguments(refresh)!=4) return NO;
@@ -76,6 +88,10 @@ BOOL ks999_installFollowDetailHooks(void) {
     %init(KS999FollowDetailMedia, KS999KwaiPhotoComponent = photo,
         KS999KwaiFollowPhotoHelper = helper, KS999KwaiDetailBottom = bottom,
         KS999KwaiCommentInputContainer = container, KS999KwaiCommentInput = fake);
+    if (detail && ks999_followMethod(class_getInstanceMethod(detail,
+            @selector(p_applyFixedColorViewBackgroundWithReason:)), 3, @encode(void))) {
+        %init(KS999FollowDetailShade, KS999KwaiFollowDetail = detail);
+    }
     installed = YES;
     return YES;
 }

@@ -588,6 +588,131 @@ static void ks999_detailBarsForPage(KS999KwaiFollowBrowse *page) {
             [(KS999KwaiDetailBottom *)c factoryContext]==page.factoryContext) ks999_detailReconcileBar(c);
     }
 }
+// 原生详情页在底栏位置另有一层半透明黑底（纯UIView，随卡片明暗计算0.35/0.4）。
+// 只隐藏底栏自身时这层仍会把视频压暗；透明模式下按精确矩形与深色半透明身份清空，
+// 原生换色只更新基线，离开页面/关闭透明/广告等不适用媒体时归还。
+@interface KS999DetailShadeProperty : NSObject
+@property (nonatomic, weak) UIView *view;
+@property (nonatomic, strong) UIColor *nativeColor;
+@property (nonatomic) BOOL owned;
+@end
+@implementation KS999DetailShadeProperty
+@end
+@interface KS999DetailShadeState : NSObject
+@property (nonatomic, weak) KS999KwaiFollowDetail *detail;
+@property (nonatomic, weak) UIView *host;
+@property (nonatomic, copy) NSArray<KS999DetailShadeProperty *> *properties;
+@end
+@implementation KS999DetailShadeState
+@end
+static char ks999_detailShadeKey;
+static NSHashTable *ks999_detailShadeHosts;
+static BOOL ks999_detailShadeReconciling;
+
+static BOOL ks999_detailDarkBackdrop(UIColor *color) {
+    CGColorRef cg = color.CGColor;
+    if (!cg) return NO;
+    const CGFloat alpha = CGColorGetAlpha(cg);
+    if (!(alpha > 0.01 && alpha < 0.999)) return NO;
+    const CGFloat *parts = CGColorGetComponents(cg);
+    if (!parts) return NO;
+    const size_t count = CGColorGetNumberOfComponents(cg);
+    if (count >= 4) return parts[0] < 0.3 && parts[1] < 0.3 && parts[2] < 0.3;
+    if (count == 2) return parts[0] < 0.3;
+    return NO;
+}
+static BOOL ks999_detailShadePage(KS999KwaiFollowDetail *detail, KS999KwaiFollowBrowse **pageOut) {
+    if (!ks999_detailClass(detail,"KSTabBarNewSlideFeedViewController")) return NO;
+    UIViewController *parent = detail.parentViewController;
+    if (!ks999_detailClass(parent,"KSGRTabBarBrowseViewController")) return NO;
+    if (pageOut) *pageOut = (id)parent;
+    return YES;
+}
+static BOOL ks999_detailShadeExit(KS999KwaiFollowDetail *detail) {
+    if (!ks999_isBottomBarTransparentEnabled()) return YES;
+    KS999KwaiFollowBrowse *page = nil;
+    if (!ks999_detailShadePage(detail,&page)) return YES;
+    if (page.navigationController.topViewController != page || page.presentedViewController ||
+        detail.presentedViewController) return YES;
+    UIView *host = detail.viewIfLoaded, *root = page.viewIfLoaded;
+    if (!host || !root || !host.window || host.window != root.window || host.superview == nil) return YES;
+    KS999KwaiPhotoComponent *photo = detail.photoComponent;
+    if (!photo) return YES;
+    KS999KwaiVideoFeed *feed = photo.feed;
+    if (!ks999_detailClass(feed,"KSFeed") || [feed kIsAd] || feed.isPanoramicVideo) return YES;
+    if ([detail isInCommentVideoZoomingMode] || detail.isInZoomInCleanScreenMode) return YES;
+    return NO;
+}
+static BOOL ks999_detailShadeClearable(KS999KwaiFollowDetail *detail) {
+    if (ks999_detailShadeExit(detail)) return NO;
+    KS999KwaiPhotoComponent *photo = detail.photoComponent;
+    return ks999_detailOrdinaryMedia(photo,photo.view) && ![photo useDuoContentLayout] &&
+        ![photo useAdPhotoLayout] && ![photo useProfileStateLayout];
+}
+static void ks999_detailRestoreShade(UIView *host) {
+    KS999DetailShadeState *state = host ? objc_getAssociatedObject(host,&ks999_detailShadeKey) : nil;
+    if (!state) return;
+    for (KS999DetailShadeProperty *property in state.properties)
+        if (property.view && property.owned && [property.view.backgroundColor isEqual:UIColor.clearColor])
+            property.view.backgroundColor = property.nativeColor;
+    objc_setAssociatedObject(host,&ks999_detailShadeKey,nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [ks999_detailShadeHosts removeObject:host];
+}
+static void ks999_detailClearShade(KS999KwaiFollowDetail *detail) {
+    UIView *host = detail.viewIfLoaded;
+    KS999KwaiFollowBrowse *page = nil;
+    if (!host || !ks999_detailShadePage(detail,&page)) return;
+    const CGFloat bottom = page.layoutConfig.bottomTabBarHeight;
+    const CGSize size = host.bounds.size;
+    if (!isfinite(bottom) || bottom < 8.0 || bottom > size.height / 3.0) return;
+    const CGRect rect = CGRectMake(0,size.height - bottom,size.width,bottom);
+    KS999DetailShadeState *state = objc_getAssociatedObject(host,&ks999_detailShadeKey);
+    if (!state) state = [KS999DetailShadeState new];
+    state.detail = detail; state.host = host;
+    NSMutableArray *properties = [NSMutableArray array];
+    for (UIView *view in host.subviews) {
+        KS999DetailShadeProperty *property = nil;
+        for (KS999DetailShadeProperty *candidate in state.properties)
+            if (candidate.view == view) { property = candidate; break; }
+        if (!ks999_detailRect(view.frame,rect)) {
+            if (property && property.owned && [view.backgroundColor isEqual:UIColor.clearColor])
+                view.backgroundColor = property.nativeColor;
+            continue;
+        }
+        if (!property && !ks999_detailDarkBackdrop(view.backgroundColor)) continue;
+        if (!property) {
+            property = [KS999DetailShadeProperty new];
+            property.view = view;
+            property.nativeColor = view.backgroundColor ?: UIColor.clearColor;
+        } else if (property.owned && view.backgroundColor && ![view.backgroundColor isEqual:UIColor.clearColor] &&
+                   ![view.backgroundColor isEqual:property.nativeColor]) {
+            // 原生按新卡片重新计算固定色时记录新基线，继续清空。
+            property.nativeColor = view.backgroundColor;
+        }
+        property.owned = YES;
+        [properties addObject:property];
+        if (![view.backgroundColor isEqual:UIColor.clearColor]) view.backgroundColor = UIColor.clearColor;
+    }
+    state.properties = properties;
+    objc_setAssociatedObject(host,&ks999_detailShadeKey,state,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!ks999_detailShadeHosts) ks999_detailShadeHosts = [NSHashTable weakObjectsHashTable];
+    [ks999_detailShadeHosts addObject:host];
+}
+void ks999_reconcileDetailShade(UIViewController *value) {
+    if (!NSThread.isMainThread || ks999_detailShadeReconciling ||
+        !ks999_detailClass(value,"KSTabBarNewSlideFeedViewController")) return;
+    KS999KwaiFollowDetail *detail = (id)value;
+    ks999_detailShadeReconciling = YES;
+    @try {
+        if (ks999_detailShadeClearable(detail)) ks999_detailClearShade(detail);
+        else if (ks999_detailShadeExit(detail)) ks999_detailRestoreShade(detail.viewIfLoaded);
+    } @finally { ks999_detailShadeReconciling = NO; }
+}
+void ks999_restoreDetailShades(void) {
+    if (!NSThread.isMainThread || ks999_detailShadeReconciling) return;
+    for (UIView *host in ks999_detailShadeHosts.allObjects) ks999_detailRestoreShade(host);
+}
+
 void ks999_updateDetailBottom(id component,BOOL nativeColors,dispatch_block_t nativeUpdate) {
     if (!NSThread.isMainThread) { if (nativeUpdate) nativeUpdate();return; }
     if (ks999_detailBarNativeDepth) { if (nativeUpdate) nativeUpdate();return; }
@@ -624,6 +749,7 @@ void ks999_updateDetailInput(UIView *view,BOOL nativeColors,dispatch_block_t nat
 void ks999_updateFollowDetail(UIViewController *value) {
     if (!NSThread.isMainThread || ks999_detailScope || ks999_detailRestoring ||
         !ks999_detailClass(value,"KSTabBarNewSlideFeedViewController")) return;
+    ks999_reconcileDetailShade(value);
     KS999KwaiPhotoComponent *photo=[(KS999KwaiFollowDetail *)value photoComponent];
     KS999DetailBinding *b=ks999_detailBinding(photo);
     BOOL enabled=ks999_isBottomBarTransparentEnabled();
@@ -678,12 +804,18 @@ void ks999_restoreFollowBrowse(UIViewController *page) {
         KS999DetailBarState *s=objc_getAssociatedObject(c,&ks999_detailBarKey);
         if (s.page==page) ks999_detailRestoreBar(c);
     }
+    for (UIView *host in ks999_detailShadeHosts.allObjects) {
+        KS999DetailShadeState *s=objc_getAssociatedObject(host,&ks999_detailShadeKey);
+        if (s.detail.parentViewController==page) ks999_detailRestoreShade(host);
+    }
 }
 void ks999_refreshFollowDetails(void) {
     if (!NSThread.isMainThread || ks999_detailScope || ks999_detailRestoring) return;
     for (KS999KwaiFollowBrowse *page in ks999_detailPages.allObjects) ks999_updateFollowBrowse(page);
-    if (!ks999_isBottomBarTransparentEnabled())
+    if (!ks999_isBottomBarTransparentEnabled()) {
+        ks999_restoreDetailShades();
         for (KS999KwaiPhotoComponent *photo in ks999_detailPhotos.allObjects) ks999_detailRestoreMedia(photo);
+    }
     if (!ks999_isBottomBarTransparentEnabled() && !ks999_isCommentInputHiddenEnabled())
         for (KS999KwaiDetailBottom *c in ks999_detailBars.allObjects) ks999_detailRestoreBar(c);
 }

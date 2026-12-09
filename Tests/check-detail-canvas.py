@@ -8,6 +8,17 @@ def read(n):
 S=read('Sources/KS999DetailCanvas.m');H=read('Hooks/KS999FollowDetailHooks.xm');C=read('Sources/KS999Config.m')
 def part(a,b):return S.partition(a)[2].partition(b)[0]
 class CanvasContracts(unittest.TestCase):
+
+ def test_native_bottom_backdrop_cleared_with_exact_rect(self):
+  b=part('static BOOL ks999_detailDarkBackdrop(', 'void ks999_updateDetailBottom(')
+  for x in ('CGColorGetAlpha(cg)','CGColorGetNumberOfComponents(cg)','ks999_detailRect(view.frame,rect)',
+            'property.nativeColor = view.backgroundColor','view.backgroundColor = UIColor.clearColor',
+            'ks999_detailRestoreShade(detail.viewIfLoaded)','if (![view.backgroundColor isEqual:UIColor.clearColor])'):
+   self.assertIn(x,b)
+  self.assertIn('p_applyFixedColorViewBackgroundWithReason:',H)
+  self.assertEqual(H.count('ks999_reconcileDetailShade(self);'),1)
+  self.assertEqual(S.count('void ks999_reconcileDetailShade('),1)
+  self.assertEqual(S.count('void ks999_restoreDetailShades('),1)
  def test_old_writer_replaced_not_stacked(self):
   self.assertFalse((P/'Sources/KS999FollowDetail.m').exists())
   self.assertFalse((P/'Headers/KS999FollowDetailPolicy.h').exists())
@@ -33,7 +44,7 @@ class CanvasContracts(unittest.TestCase):
    self.assertIn(x,b)
   self.assertNotRegex(b,r'isGif|isAnimated|photoType\s*==')
  def test_originals_once_and_no_global_hook(self):
-  self.assertEqual(H.count('%orig'),7)
+  self.assertEqual(H.count('%orig'),8)
   self.assertNotIn('%hook UIView',H)
   self.assertNotIn('%hook CALayer',H)
   self.assertNotIn('- (UIColor *)_backgroundViewBackgroundColorForFeed:',H)
