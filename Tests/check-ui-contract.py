@@ -71,6 +71,7 @@ class UIContracts(unittest.TestCase):
             ('KS999KwaiFollowPhotoHelper','photoLayoutConfigWith:andViewModel:'),
             ('KS999KwaiDetailBottom','_updateContentSubViewsWithFeed:'),
             ('KS999KwaiDetailBottom','layoutContentView'),
+            ('KS999KwaiDetailBottomCommentClose','setIsShowingSlideCommentView:'),
             ('KS999KwaiCommentInputContainer','layoutSubviews'),
             ('KS999KwaiCommentInput','layoutSubviews'),
             ('KS999KwaiCommentInput','refreshBackgroundAndSeparatorColorsForTraitCollection:isVideoDarkStyle:'),

@@ -44,7 +44,7 @@ class CanvasContracts(unittest.TestCase):
    self.assertIn(x,b)
   self.assertNotRegex(b,r'isGif|isAnimated|photoType\s*==')
  def test_originals_once_and_no_global_hook(self):
-  self.assertEqual(H.count('%orig'),9)
+  self.assertEqual(H.count('%orig'),10)
   self.assertNotIn('%hook UIView',H)
   self.assertNotIn('%hook CALayer',H)
   self.assertNotIn('- (UIColor *)_backgroundViewBackgroundColorForFeed:',H)

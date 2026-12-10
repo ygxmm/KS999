@@ -7,6 +7,32 @@ H=(P/'Hooks/KS999FollowDetailHooks.xm').read_text()
 IDLE=S.partition('static BOOL ks999_detailInputIdle(')[2].partition('static void ks999_detailReconcileBar(')[0]
 
 class CommentReturnContracts(unittest.TestCase):
+ def test_slide_visibility_setter_reconciles_through_existing_coordinator(self):
+  signature='- (void)setIsShowingSlideCommentView:(BOOL)showing {'
+  self.assertEqual(H.count(signature),1)
+  body=H.partition(signature)[2].partition('\n}')[0]
+  self.assertIn('ks999_updateDetailBottom(self, NO, ^{ %orig(showing); });',body)
+  self.assertEqual(H.count('ks999_updateDetailBottom(self, NO, ^{ %orig(showing); });'),1)
+  update_body=S.partition('void ks999_updateDetailBottom(')[2].partition('void ks999_updateDetailInput(')[0]
+  self.assertLess(update_body.index('if (nativeUpdate) nativeUpdate();'),update_body.index('ks999_detailReconcileBar(component);'))
+  self.assertNotIn('setCommentPanelOpenning:',H)
+ def test_slide_visibility_setter_abi_is_checked_before_hook_install(self):
+  self.assertIn('static BOOL ks999_followBoolSetter(Method method)',H)
+  self.assertIn('method_getNumberOfArguments(method) != 3',H)
+  self.assertIn('strcmp(type, @encode(id)) != 0',H)
+  self.assertIn('strcmp(type, @encode(SEL)) != 0',H)
+  self.assertIn('strcmp(type, @encode(BOOL)) == 0',H)
+  self.assertIn('class_getInstanceMethod(bottom, @selector(setIsShowingSlideCommentView:))',H)
+  self.assertIn('if (ks999_followBoolSetter(slideCommentSetter)) {',H)
+  self.assertIn('%init(KS999FollowDetailCommentClose, KS999KwaiDetailBottomCommentClose = bottom);',H)
+  self.assertNotIn('!ks999_followBoolSetter(slideCommentSetter)',H)
+  main_guard=H.partition('if (!photo ||')[2].partition('return NO;')[0]
+  self.assertNotIn('slideCommentSetter',main_guard)
+  self.assertNotIn('setIsShowingSlideCommentView:',main_guard)
+  self.assertLess(H.index('%init(KS999FollowDetailMedia'),H.index('if (ks999_followBoolSetter(slideCommentSetter))'))
+ def test_no_competing_hook_or_latched_comment_flag(self):
+  self.assertNotRegex(H,r'%hook (?:UIView|CALayer)\b|setCommentPanelOpenning:')
+  self.assertEqual(H.count('setIsShowingSlideCommentView:'),2)
  def test_old_notification_latch_not_used_as_live_display_state(self):
   self.assertNotIn('c.commentPanelOpenning',IDLE)
   self.assertNotIn('BOOL commentPanelOpenning;',D)
@@ -37,8 +63,9 @@ class CommentReturnContracts(unittest.TestCase):
   self.assertIn('!ks999_detailInputIdle(page,c,fake)',S)
   self.assertEqual(S.count('static void ks999_detailReconcileBar('),1)
   self.assertIn('ks999_detailRestoreBar(c);return;',S)
-  self.assertEqual(H.count('%orig'),9)
-  self.assertNotRegex(H,r'%hook (?:UIView|CALayer)\b|setCommentPanelOpenning:|setIsShowingSlideCommentView:')
+  self.assertNotRegex(H,r'%hook (?:UIView|CALayer)\b|setCommentPanelOpenning:')
+  self.assertEqual(H.count('%orig'),10)
+  self.assertEqual(H.count('setIsShowingSlideCommentView:'),2)
  def test_no_business_flag_or_geometry_repair_in_predicate(self):
   self.assertNotRegex(IDLE,r'(?:commentPanelOpenning|isShowingSlideCommentView|isCommentPanelScene|isVoiceInputState|frame|bounds|contentOffset)\s*=(?!=)')
   self.assertNotRegex(IDLE,r'ks999_detailCurrentDetail\(|ks999_detailBinding\(|resetComponentFrame|performSelector|dispatch_after|NSTimer|setBackgroundColor:|setHidden:')
@@ -58,7 +85,7 @@ def source_gate(f):
 class CommentGateReplay(unittest.TestCase):
  def test_observed_close_with_open_notification_latched(self):
   # Runtime seq43: slide becomes false; seq45/49 updates with opening still true.
-  f=facts();self.assertTrue(source_gate(f),'the captured closed comment remains blocked by the notification latch')
+  f=facts();self.assertTrue(source_gate(f),'closed visibility should pass despite the stale notification latch')
  def test_real_opening_transition_and_visible_panel_remain_excluded(self):
   for key in LIVE:
    with self.subTest(active=key):self.assertFalse(source_gate(facts(**{key:True})))

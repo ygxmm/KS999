@@ -100,7 +100,7 @@ class FullscreenContracts(unittest.TestCase):
    self.assertIn(text,body('static BOOL ks999_detailShadeExit(', '// 原生组件直接'))
  def test_existing_bottom_backdrop_kept_and_hook_not_duplicated(self):
   self.assertEqual(H.count('ks999_reconcileDetailShade(self);'),1)
-  self.assertEqual(H.count('%orig'),9)
+  self.assertEqual(H.count('%orig'),10)
   self.assertEqual(S.count('static KS999DetailShadeProperty *ks999_detailUpdateBackdrop('),1)
   self.assertIn('ks999_detailRect(view.frame,rect)',S)
   self.assertIn('property.nativeColor = view.backgroundColor',S)

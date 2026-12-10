@@ -36,6 +36,15 @@
 %end
 %end
 
+// 独立可选能力：旧构建缺失/ABI 不符时不影响详情主组安装。
+%group KS999FollowDetailCommentClose
+%hook KS999KwaiDetailBottomCommentClose
+- (void)setIsShowingSlideCommentView:(BOOL)showing {
+    ks999_updateDetailBottom(self, NO, ^{ %orig(showing); });
+}
+%end
+%end
+
 %group KS999FollowDetailShade
 %hook KS999KwaiFollowDetail
 
@@ -66,6 +75,18 @@ static BOOL ks999_followMethod(Method method, unsigned count, const char *result
         if (strcmp(type, "@") != 0) return NO;
     }
     return YES;
+}
+static BOOL ks999_followBoolSetter(Method method) {
+    if (!method || method_getNumberOfArguments(method) != 3) return NO;
+    char type[64] = {0};
+    method_getReturnType(method, type, sizeof(type));
+    if (strcmp(type, @encode(void)) != 0) return NO;
+    method_getArgumentType(method, 0, type, sizeof(type));
+    if (strcmp(type, @encode(id)) != 0) return NO;
+    method_getArgumentType(method, 1, type, sizeof(type));
+    if (strcmp(type, @encode(SEL)) != 0) return NO;
+    method_getArgumentType(method, 2, type, sizeof(type));
+    return strcmp(type, @encode(BOOL)) == 0;
 }
 BOOL ks999_installFollowDetailHooks(void) {
     static BOOL installed;
@@ -98,6 +119,10 @@ BOOL ks999_installFollowDetailHooks(void) {
     %init(KS999FollowDetailMedia, KS999KwaiPhotoComponent = photo,
         KS999KwaiFollowPhotoHelper = helper, KS999KwaiDetailBottom = bottom,
         KS999KwaiCommentInputContainer = container, KS999KwaiCommentInput = fake);
+    Method slideCommentSetter = class_getInstanceMethod(bottom, @selector(setIsShowingSlideCommentView:));
+    if (ks999_followBoolSetter(slideCommentSetter)) {
+        %init(KS999FollowDetailCommentClose, KS999KwaiDetailBottomCommentClose = bottom);
+    }
     if (detail && ks999_followMethod(class_getInstanceMethod(detail,
             @selector(p_applyFixedColorViewBackgroundWithReason:)), 3, @encode(void))) {
         %init(KS999FollowDetailShade, KS999KwaiFollowDetail = detail);
