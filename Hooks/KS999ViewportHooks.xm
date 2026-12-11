@@ -3,6 +3,7 @@
 #import "KS999Viewports.h"
 #import "KS999BottomBar.h"
 #import "KS999FollowDetail.h"
+#import "KS999FeaturedCommentBackdrop.h"
 
 static void ks999_requestViewportForScroll(UIScrollView *scroll) {
     for (UIResponder *r = scroll.nextResponder; r; r = r.nextResponder) {
@@ -27,11 +28,13 @@ static void ks999_requestViewportForScroll(UIScrollView *scroll) {
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     ks999_refreshRootBottomBar(self);
+    ks999_refreshFeaturedCommentBackdrops();
 }
 - (void)viewDidLayoutSubviews {
     %orig;
     ks999_finishFeaturedViewportLayout(self);
     ks999_refreshRootBottomBar(self);
+    ks999_refreshFeaturedCommentBackdrops();
 }
 %end
 %end
@@ -105,6 +108,7 @@ static void ks999_requestViewportForScroll(UIScrollView *scroll) {
 - (void)viewDidDisappear:(BOOL)animated {
     %orig;
     ks999_restoreFollowBrowse(self);
+    ks999_retireFeaturedCommentBackdrop(self);
 }
 %end
 %hook KS999KwaiVideoTable
@@ -128,6 +132,7 @@ static void ks999_requestViewportForScroll(UIScrollView *scroll) {
 - (void)viewDidLayoutSubviews {
     %orig;
     ks999_requestFeaturedMediaUpdate(self);
+    ks999_refreshFeaturedCommentBackdrops();
 }
 %end
 %end
@@ -167,7 +172,39 @@ static void ks999_requestViewportForScroll(UIScrollView *scroll) {
 %end
 %end
 
+%group KS999ViewportFeaturedComment
+%hook KS999KwaiFeaturedCommentDetail
+- (void)setIsVideoZoomingModeUsed:(BOOL)zooming {
+    ks999_runFeaturedCommentTransition(self, zooming, ^{ %orig(zooming); });
+}
+%end
+%end
+
+static BOOL ks999_featuredCommentSetter(Method method) {
+    if (!method || method_getNumberOfArguments(method) != 3 ||
+        strcmp(method_getTypeEncoding(method), "v20@0:8B16")) return NO;
+    char type[64] = {0};
+    method_getReturnType(method, type, sizeof(type));
+    if (strcmp(type, @encode(void))) return NO;
+    method_getArgumentType(method, 0, type, sizeof(type));
+    if (strcmp(type, @encode(id))) return NO;
+    method_getArgumentType(method, 1, type, sizeof(type));
+    if (strcmp(type, @encode(SEL))) return NO;
+    method_getArgumentType(method, 2, type, sizeof(type));
+    return strcmp(type, @encode(BOOL)) == 0;
+}
+
 BOOL ks999_installViewportHooks(void) {
+    static BOOL featuredComment;
+    if (!featuredComment) {
+        Class detail = objc_lookUpClass("KSTabBarNewSlideFeedViewController");
+        Method setter = detail ? class_getInstanceMethod(detail, @selector(setIsVideoZoomingModeUsed:)) : NULL;
+        if (ks999_featuredCommentSetter(setter)) {
+            %init(KS999ViewportFeaturedComment, KS999KwaiFeaturedCommentDetail = detail);
+            featuredComment = YES;
+        }
+    }
+    // This optional capability is deliberately absent from the core return gate.
     static BOOL cube, root, friends, mall, nearby, life, feed, controls, adControls, featuredMedia;
     if (!cube) {
         Class cls = objc_lookUpClass("KSCubeBoxViewController");
