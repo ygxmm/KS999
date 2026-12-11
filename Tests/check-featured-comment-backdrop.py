@@ -30,7 +30,10 @@ class SourceContracts(unittest.TestCase):
 
     def test_color_timing_and_no_late_gate(self):
         body = S.partition('void ks999_runFeaturedCommentTransition(')[2].partition('void ks999_refreshFeaturedCommentBackdrops(')[0]
-        self.assertIn('!wasZooming && !s.opened && !s.yielded', body)
+        self.assertIn('!wasZooming && !s.opened &&', body)
+        capture = body.partition('UIColor *idle = before.host.backgroundColor;')[2].partition('if (nativeUpdate) nativeUpdate();')[0]
+        self.assertIn('if (!s.yielded)', capture)
+        self.assertLess(capture.index('if (!s.yielded)'), capture.index('s.idleColor=idle'))
         self.assertIn('![before.detail isInCommentVideoZoomingMode]', body)
         self.assertIn('UIColor *idle = before.host.backgroundColor;', body)
         restore = body.index('ks999_backdropRestore(s);')
@@ -57,11 +60,16 @@ class SourceContracts(unittest.TestCase):
         self.assertLess(body.index('if (nativeUpdate) nativeUpdate();'), body.index('generation !='))
         self.assertLess(body.index('generation !='), body.index('ks999_backdropApply(s);'))
         owns = S.partition('static BOOL ks999_backdropOwnsResource(')[2].partition('static void ks999_backdropRetire(')[0]
-        for token in ('!s.yielded', 's.page.superview == s.parent', 's.page.window == s.window', 'ks999_backdropColorEqual(s.page.backgroundColor, s.appliedColor)'):
+        resource = S.partition('static BOOL ks999_backdropCurrentResource(')[2].partition('static BOOL ks999_backdropOwnsResource(')[0]
+        for token in ('s.page.superview == s.parent', 's.page.window == s.window', 'objc_getAssociatedObject(s.page, &ks999_featuredBackdropKey) == s'):
+            self.assertIn(token, resource)
+        for token in ('!s.yielded', 'ks999_backdropCurrentResource(s)', 'ks999_backdropColorEqual(s.page, s.page.backgroundColor, s.appliedColor)'):
             self.assertIn(token, owns)
         self.assertNotIn('SameBinding', owns)
         self.assertNotIn('s.binding.model', owns)
-        self.assertIn('[a isEqual:b]', S)
+        self.assertIn('CGColorCreateCopyByMatchingToColorSpace', S)
+        self.assertIn('resolvedColorWithTraitCollection:traits', S)
+        self.assertNotIn('[a isEqual:b]', S)
 
     def test_rejected_open_busy_capture_and_pending_cleanup(self):
         self.assertIn('captured && ![after.detail isVideoZoomingModeUsed]', S)

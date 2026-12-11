@@ -3,6 +3,8 @@
 #import "KS999Config.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <math.h>
 #import <string.h>
 
 // Revocable enhancement. One physical page owns one color lease; logical bindings
@@ -65,8 +67,41 @@ static BOOL ks999_backdropClass(id value, const char *name) {
     Class cls = objc_lookUpClass(name);
     return cls && value && [value isKindOfClass:cls];
 }
-static BOOL ks999_backdropColorEqual(UIColor *a, UIColor *b) {
-    return a == b || (a && b && [a isEqual:b]);
+// Both colors resolve against the same physical page traits, then CoreGraphics
+// converts to one extended-sRGB space (no 8-bit quantization or gamut clipping).
+static BOOL ks999_backdropRGBA(UIColor *color, UITraitCollection *traits,
+                               CGColorSpaceRef space, CGFloat rgba[4]) {
+    if (!color || !traits || !space) return NO;
+    UIColor *resolved = [color resolvedColorWithTraitCollection:traits];
+    CGColorRef source = resolved.CGColor;
+    CGColorSpaceRef sourceSpace = source ? CGColorGetColorSpace(source) : NULL;
+    if (!sourceSpace || CGColorSpaceGetModel(sourceSpace) == kCGColorSpaceModelPattern) return NO;
+    CGColorRef converted = CGColorCreateCopyByMatchingToColorSpace(space, kCGRenderingIntentDefault, source, NULL);
+    if (!converted) return NO;
+    CGColorSpaceRef convertedSpace = CGColorGetColorSpace(converted);
+    BOOL valid = convertedSpace && CGColorSpaceGetModel(convertedSpace) == kCGColorSpaceModelRGB &&
+        CGColorGetNumberOfComponents(converted) == 4;
+    const CGFloat *components = valid ? CGColorGetComponents(converted) : NULL;
+    valid = valid && components;
+    if (valid) for (NSUInteger i = 0; i < 4; i++) {
+        if (!isfinite(components[i])) { valid = NO; break; }
+        rgba[i] = components[i];
+    }
+    CGColorRelease(converted);
+    return valid;
+}
+static BOOL ks999_backdropColorEqual(UIView *page, UIColor *a, UIColor *b) {
+    if (!page || !a || !b) return NO; // No identity/isEqual fallback for invalid colors.
+    UITraitCollection *traits = page.traitCollection;
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB);
+    if (!space) return NO;
+    CGFloat left[4] = {0}, right[4] = {0};
+    BOOL equal = ks999_backdropRGBA(a, traits, space, left) && ks999_backdropRGBA(b, traits, space, right);
+    CGColorSpaceRelease(space);
+    // Strict absolute tolerance includes alpha; 1e-6 is far below 1/255.
+    if (equal) for (NSUInteger i = 0; i < 4; i++)
+        if (fabs(left[i] - right[i]) > 1e-6) { equal = NO; break; }
+    return equal;
 }
 static BOOL ks999_backdropVisible(UIView *view, UIWindow *window) {
     if (!view || !window || view.window != window) return NO;
@@ -191,23 +226,39 @@ static BOOL ks999_backdropSameBinding(KS999FeaturedCommentBinding *a, KS999Featu
         a.media == b.media && a.table == b.table && a.cell == b.cell && a.photo == b.photo &&
         a.config == b.config && a.model == b.model && a.feed == b.feed && a.window == b.window;
 }
-static void ks999_backdropPut(UIView *page, UIColor *color) {
-    if (ks999_backdropColorEqual(page.backgroundColor, color)) return;
+static BOOL ks999_backdropPut(UIView *page, UIColor *color) {
+    if (!ks999_backdropColorEqual(page, color, color)) return NO;
+    if (ks999_backdropColorEqual(page, page.backgroundColor, color)) return YES;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     @try { page.backgroundColor = color; }
     @finally { [CATransaction commit]; }
+    return ks999_backdropColorEqual(page, page.backgroundColor, color);
+}
+static BOOL ks999_backdropCurrentResource(KS999FeaturedCommentBackdrop *s) {
+    return s && s.page && s.parent && s.window &&
+        objc_getAssociatedObject(s.page, &ks999_featuredBackdropKey) == s && s.page.superview == s.parent &&
+        s.page.window == s.window;
 }
 static BOOL ks999_backdropOwnsResource(KS999FeaturedCommentBackdrop *s) {
-    return s.owned && !s.yielded && s.page && s.parent && s.window &&
-        objc_getAssociatedObject(s.page, &ks999_featuredBackdropKey) == s && s.page.superview == s.parent &&
-        s.page.window == s.window && ks999_backdropColorEqual(s.page.backgroundColor, s.appliedColor);
+    return s.owned && !s.yielded && ks999_backdropCurrentResource(s) &&
+        ks999_backdropColorEqual(s.page, s.page.backgroundColor, s.appliedColor);
+}
+// Called only inside an eligible real pre-open idle capture. A tombstone has
+// no write/restore authority: retire its refusal only on its original resource
+// and a proven native baseline, never by relabeling an arbitrary foreign color.
+static BOOL ks999_backdropCanRearm(KS999FeaturedCommentBackdrop *s, KS999FeaturedCommentBinding *before) {
+    return s && before && s.yielded && !s.owned && !s.binding && !s.opened &&
+        !s.idleColor && !s.appliedColor && s.nativeColor && ks999_backdropCurrentResource(s) &&
+        s.page == before.page && s.parent == before.parent && s.window == before.window &&
+        ks999_backdropColorEqual(s.page, s.page.backgroundColor, s.nativeColor);
 }
 static void ks999_backdropRestore(KS999FeaturedCommentBackdrop *s) {
     // Do not demand the old model: a reused logical card can still leave our
     // same-physical-page color behind. Conversely no reparented resource restore.
     if (s.owned && !ks999_backdropOwnsResource(s)) s.yielded = YES;
-    if (ks999_backdropOwnsResource(s)) ks999_backdropPut(s.page, s.nativeColor);
+    if (ks999_backdropOwnsResource(s) && !ks999_backdropPut(s.page, s.nativeColor))
+        s.yielded = YES; // Failed restore is not completion: retain the physical tombstone.
     s.owned = NO;
     s.appliedColor = nil;
 }
@@ -228,14 +279,16 @@ static void ks999_backdropRetire(KS999FeaturedCommentBackdrop *s) {
 static void ks999_backdropApply(KS999FeaturedCommentBackdrop *s) {
     if (!s || s.yielded || !s.idleColor || s.opened) return;
     UIColor *current = s.page.backgroundColor;
-    if ((s.owned && !ks999_backdropOwnsResource(s)) ||
-        (!s.owned && !ks999_backdropColorEqual(current, s.nativeColor))) {
+    if (!ks999_backdropCurrentResource(s) || (s.owned && !ks999_backdropOwnsResource(s)) ||
+        (!s.owned && !ks999_backdropColorEqual(s.page, current, s.nativeColor))) {
         s.yielded = YES; s.owned = NO; s.appliedColor = nil; return;
     }
-    if (ks999_backdropColorEqual(current, s.idleColor)) return;
-    ks999_backdropPut(s.page, s.idleColor);
+    if (ks999_backdropColorEqual(s.page, current, s.idleColor)) return;
+    if (!ks999_backdropPut(s.page, s.idleColor)) {
+        s.yielded = YES; s.owned = NO; s.appliedColor = nil; return;
+    }
     s.appliedColor = s.page.backgroundColor;
-    s.owned = ks999_backdropColorEqual(s.appliedColor, s.idleColor);
+    s.owned = ks999_backdropColorEqual(s.page, s.appliedColor, s.idleColor);
     if (!s.owned) s.yielded = YES;
 }
 
@@ -251,7 +304,7 @@ static void ks999_backdropFinishTransition(UIViewController *controller, KS999Fe
             // Same writer/lease restoration enforces page-parent-window and
             // semantic applied-color permissions; it never restores foreign UI.
             ks999_backdropRestore(s);
-            if (!s.yielded && s.idleColor && ks999_backdropColorEqual(s.page.backgroundColor, s.nativeColor))
+            if (!s.yielded && s.idleColor && ks999_backdropColorEqual(s.page, s.page.backgroundColor, s.nativeColor))
                 s.opened = YES; // retain verified idle for the next real close
         }
     }
@@ -287,6 +340,12 @@ void ks999_runFeaturedCommentTransition(UIViewController *controller, BOOL zoomi
         KS999FeaturedCommentBinding *before = ks999_backdropBinding(controller);
         entryBinding = before;
         KS999FeaturedCommentBackdrop *s = before ? objc_getAssociatedObject(before.page, &ks999_featuredBackdropKey) : nil;
+        // Freeze entry identity/association and emptiness BEFORE any retirement.
+        // Pre-cleanup may clear an old capture but cannot grant this call rearm rights.
+        KS999FeaturedCommentBackdrop *const entryState = s;
+        const BOOL emptyTombstone = s && s.yielded && !s.owned && !s.binding && !s.opened &&
+            !s.idleColor && !s.appliedColor &&
+            objc_getAssociatedObject(before.page, &ks999_featuredBackdropKey) == s;
         for (UIView *page in ks999_featuredBackdropPages.allObjects) {
             KS999FeaturedCommentBackdrop *old = objc_getAssociatedObject(page, &ks999_featuredBackdropKey);
             if (old.binding.detail == controller && !ks999_backdropSameBinding(old.binding, before))
@@ -303,23 +362,32 @@ void ks999_runFeaturedCommentTransition(UIViewController *controller, BOOL zoomi
             // host. Only the capture branch requires stable native idle layout.
             if (s.owned && !ks999_backdropOwnsResource(s)) s.yielded = YES;
             ks999_backdropRestore(s);
-            if (!wasZooming && !s.opened && !s.yielded &&
+            if (!wasZooming && !s.opened &&
                 ![before.detail isInCommentVideoZoomingMode] &&
                 ks999_backdropHas(before.detail, @[@"updatingContentLayout"]) &&
                 ![before.detail updatingContentLayout]) {
                 UIColor *idle = before.host.backgroundColor;
                 if (idle) {
-                    if (!s) {
-                        s = [KS999FeaturedCommentBackdrop new];
-                        s.binding=before; s.page=before.page; s.parent=before.parent; s.window=before.window;
-                        s.nativeColor=before.page.backgroundColor;
-                        objc_setAssociatedObject(before.page, &ks999_featuredBackdropKey, s, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                        if (!ks999_featuredBackdropPages) ks999_featuredBackdropPages=[NSHashTable weakObjectsHashTable];
-                        [ks999_featuredBackdropPages addObject:before.page];
+                    // Rearming itself writes no UI and preserves the stored native
+                    // baseline. Only this verified current binding gets a NEW idle.
+                    if (ks999_backdropColorEqual(before.page, idle, idle)) {
+                        if (s == entryState && emptyTombstone && ks999_backdropCanRearm(s, before)) {
+                            s.binding=before; s.yielded=NO;
+                        }
+                        if (!s.yielded) {
+                            if (!s) {
+                                s = [KS999FeaturedCommentBackdrop new];
+                                s.binding=before; s.page=before.page; s.parent=before.parent; s.window=before.window;
+                                s.nativeColor=before.page.backgroundColor;
+                                objc_setAssociatedObject(before.page, &ks999_featuredBackdropKey, s, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                                if (!ks999_featuredBackdropPages) ks999_featuredBackdropPages=[NSHashTable weakObjectsHashTable];
+                                [ks999_featuredBackdropPages addObject:before.page];
+                            }
+                            if (ks999_backdropColorEqual(before.page, before.page.backgroundColor, s.nativeColor)) {
+                                s.idleColor=idle; s.opened=YES; s.captureGeneration=generation; captured=YES;
+                            } else s.yielded=YES;
+                        }
                     }
-                    if (ks999_backdropColorEqual(before.page.backgroundColor, s.nativeColor)) {
-                        s.idleColor=idle; s.opened=YES; s.captureGeneration=generation; captured=YES;
-                    } else s.yielded=YES;
                 }
             }
         }
