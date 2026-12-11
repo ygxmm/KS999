@@ -194,8 +194,7 @@ static void ks999_imageAdded(const struct mach_header *header, intptr_t slide) {
 %ctor {
     @autoreleasepool {
         NSBundle *bundle = NSBundle.mainBundle;
-        if (![bundle.bundleIdentifier isEqualToString:@"com.jiangjia.gif"] ||
-            ![[bundle objectForInfoDictionaryKey:@"CFBundleVersion"] isEqualToString:@"10112"]) return;
+        if (![bundle.bundleIdentifier isEqualToString:@"com.jiangjia.gif"]) return;
         ks999_installSplashHooks();
         ks999_installBottomBarHooks();
         ks999_installViewportHooks();

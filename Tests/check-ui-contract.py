@@ -71,10 +71,12 @@ class UIContracts(unittest.TestCase):
             ('KS999KwaiFollowPhotoHelper','photoLayoutConfigWith:andViewModel:'),
             ('KS999KwaiDetailBottom','_updateContentSubViewsWithFeed:'),
             ('KS999KwaiDetailBottom','layoutContentView'),
+            ('KS999KwaiDetailBottomCommentClose','setIsShowingSlideCommentView:'),
             ('KS999KwaiCommentInputContainer','layoutSubviews'),
             ('KS999KwaiCommentInput','layoutSubviews'),
             ('KS999KwaiCommentInput','refreshBackgroundAndSeparatorColorsForTraitCollection:isVideoDarkStyle:'),
             ('KS999KwaiFeaturedDetail','viewDidLayoutSubviews'),
+            ('KS999KwaiFeaturedCommentDetail','setIsVideoZoomingModeUsed:'),
             ('KS999KwaiFollowDetail','p_applyFixedColorViewBackgroundWithReason:'),
             ('KS999KwaiDetailGradient','_updateGradientViewHeight'),
             ('KS999KwaiQuicksilver','createPhotoLayoutInfoBy:'),
@@ -265,7 +267,7 @@ class UIContracts(unittest.TestCase):
     def test_commercial_splash_registration_does_not_wait_for_settings_ui(self):
         ctor = H.split('%ctor {', 1)[1]
         install = H.split('static BOOL ks999_installHooks(void) {', 1)[1]
-        self.assertLess(ctor.index('@"10112"'), ctor.index('ks999_installSplashHooks();'))
+        self.assertLess(ctor.index('@"com.jiangjia.gif"'), ctor.index('ks999_installSplashHooks();'))
         self.assertLess(ctor.index('ks999_installSplashHooks();'), ctor.index('dispatch_async('))
         self.assertLess(install.index('ks999_installSplashHooks();'), install.index('ks999_nativeSettingsAvailable()'))
 
@@ -313,10 +315,22 @@ class UIContracts(unittest.TestCase):
         self.assertNotIn('subtitleLabel', E)
         self.assertNotIn('item.subtitle', E + C)
 
-    def test_target_and_version(self):
-        self.assertIn('@"com.jiangjia.gif"',H); self.assertIn('@"10112"',H)
+    def test_target_bundle_and_package_version(self):
+        self.assertIn('@"com.jiangjia.gif"', H)
         self.assertEqual(plistlib.loads((P/'KS999.plist').read_bytes()),{'Filter':{'Bundles':['com.jiangjia.gif']}})
         self.assertRegex((P/'control').read_text(), r'(?m)^Version: 5\.2\.0(?:-[1-9][0-9]*)?$')
+
+    def test_constructor_has_no_global_app_build_gate(self):
+        ctor = H.split('%ctor {', 1)[1]
+        guard = 'if (![bundle.bundleIdentifier isEqualToString:@"com.jiangjia.gif"]) return;'
+        self.assertIn(guard, ctor)
+        self.assertNotRegex(ctor, r'CFBundle(?:Version|ShortVersionString)|objectForInfoDictionaryKey:')
+        for installer in ('ks999_installSplashHooks', 'ks999_installBottomBarHooks',
+                          'ks999_installViewportHooks', 'ks999_installFeaturedAdHooks',
+                          'ks999_installLivePreviewHooks', 'ks999_installFollowDetailHooks',
+                          'ks999_installQuicksilverHooks'):
+            self.assertLess(ctor.index(guard), ctor.index(installer + '();'))
+        self.assertLess(ctor.index(guard), ctor.index('dispatch_async('))
 
     def test_display_name_keeps_package_and_preference_identity(self):
         title = '视频全屏+底栏透明'

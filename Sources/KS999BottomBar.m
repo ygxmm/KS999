@@ -3,6 +3,7 @@
 #import "KS999Viewports.h"
 #import "KS999BarContrast.h"
 #import "KS999FollowDetail.h"
+#import "KS999FeaturedCommentBackdrop.h"
 #import "KS999Quicksilver.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
@@ -120,6 +121,7 @@ void ks999_refreshRootBottomBar(UIViewController *controller) {
 void ks999_refreshCubeBottomBars(void) {
     if (!NSThread.isMainThread) return;
     ks999_refreshFollowDetails();
+    ks999_refreshFeaturedCommentBackdrops();
     for (KS999KwaiCubeBottomBar *bar in ks999_mountedBars.allObjects) {
         ks999_updateCubeBottomBar(bar, nil);
     }

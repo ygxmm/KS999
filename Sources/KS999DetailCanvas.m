@@ -509,9 +509,28 @@ static KS999KwaiFollowDetail *ks999_detailCurrentDetail(KS999KwaiFollowBrowse *p
         !host || host.superview!=match || host.window!=page.viewIfLoaded.window) return nil;
     return detail;
 }
-static BOOL ks999_detailInputIdle(KS999KwaiDetailBottom *c,KS999KwaiCommentInput *fake) {
-    return !c.commentPanelOpenning && !c.isShowingSlideCommentView && !fake.isCommentPanelScene &&
-        !fake.isVoiceInputState && ![fake isFirstResponder];
+static BOOL ks999_detailInputIdle(KS999KwaiFollowBrowse *page,
+        KS999KwaiDetailBottom *c, KS999KwaiCommentInput *fake) {
+    // 新版的打开通知标志在关闭后仍为真；用当前拥有者的真实显示/缩放状态，
+    // 不改写原生评论状态，也不把所有底栏绑定到媒体是否允许全屏。
+    SEL ownerGetters[] = {@selector(currentViewController), @selector(detailViewController)};
+    for (NSUInteger i = 0; i < sizeof(ownerGetters) / sizeof(SEL); i++) {
+        Method method = class_getInstanceMethod(object_getClass(c),ownerGetters[i]);
+        char result[32] = {0};
+        if (!method || method_getNumberOfArguments(method) != 2) return NO;
+        method_getReturnType(method,result,sizeof(result));
+        if (result[0] != '@') return NO;
+    }
+    KS999KwaiFollowDetail *detail = c.detailViewController;
+    if (c.currentViewController != page ||
+        !ks999_detailClass(detail,"KSTabBarNewSlideFeedViewController")) return NO;
+    UIView *host = detail.viewIfLoaded;
+    return detail.parentViewController == page && detail.layoutConfig == page.layoutConfig &&
+        host && host.window && host.window == page.viewIfLoaded.window &&
+        !detail.presentedViewController && !detail.updatingContentLayout &&
+        ![detail isInCommentVideoZoomingMode] && ![detail isVideoZoomingModeUsed] &&
+        !detail.isInZoomInCleanScreenMode && !c.isShowingSlideCommentView &&
+        !fake.isCommentPanelScene && !fake.isVoiceInputState && ![fake isFirstResponder];
 }
 static void ks999_detailReconcileBar(KS999KwaiDetailBottom *c) {
     UIView *input=c.fakeInputView,*bg=c.backgroundView;
@@ -520,7 +539,7 @@ static void ks999_detailReconcileBar(KS999KwaiDetailBottom *c) {
         (id)((KS999KwaiCommentInputContainer *)input).fakeView:nil;
     if (!ks999_detailPageContext(page) || !ks999_detailBottomOwnedByPage(page,c) || !bg || input.superview!=bg ||
         !ks999_detailClass(fake,"KSTabCommentFakeInputView") || fake.superview!=input ||
-        bg.superview!=c.containerView || input.window!=page.viewIfLoaded.window || !ks999_detailInputIdle(c,fake)) {
+        bg.superview!=c.containerView || input.window!=page.viewIfLoaded.window || !ks999_detailInputIdle(page,c,fake)) {
         ks999_detailRestoreBar(c);return;
     }
     ks999_detailTrackPage(page);

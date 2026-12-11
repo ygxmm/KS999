@@ -80,6 +80,11 @@ jobs:
 
       - name: Install Theos dependencies
         run: |
+          set -euo pipefail
+          # The Intel runner may still link OpenSSL 1.1, blocking the OpenSSL 3 dependency.
+          if brew list --versions openssl@1.1 >/dev/null 2>&1; then
+            brew unlink openssl@1.1
+          fi
           brew install ldid dpkg xz
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
 
