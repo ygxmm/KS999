@@ -2,6 +2,17 @@ name: Build KS999
 
 on:
   workflow_dispatch:
+    inputs:
+      build_variant:
+        description: Build environment; use all for release preparation
+        type: choice
+        required: true
+        default: roothide
+        options:
+          - roothide
+          - rootful
+          - rootless
+          - all
   push:
     branches:
       - main
@@ -18,16 +29,13 @@ env:
 jobs:
   build:
     name: Build (${{ matrix.build_variant }})
-    runs-on: macos-15-intel
+    runs-on: macos-15
     outputs:
       package_version: ${{ steps.bump.outputs.package_version }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - build_variant: rootful
-          - build_variant: rootless
-          - build_variant: roothide
+        build_variant: ${{ fromJSON(inputs.build_variant == 'all' && '["rootful","rootless","roothide"]' || inputs.build_variant == 'rootful' && '["rootful"]' || inputs.build_variant == 'rootless' && '["rootless"]' || '["roothide"]') }}
 
     steps:
       - name: Setup Xcode
@@ -63,30 +71,39 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Install iOS SDK (iPhoneOS16.5)
-        run: |
-          set -euo pipefail
-          mkdir -p "$THEOS/sdks"
-          if [ -d "$THEOS/sdks/iPhoneOS16.5.sdk" ]; then
-            echo "iPhoneOS16.5.sdk already present"
-            exit 0
-          fi
-          SDK_STAGE="$(mktemp -d)"
-          trap 'rm -rf "$SDK_STAGE"' EXIT
-          git clone --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git "$SDK_STAGE/sdks"
-          git -C "$SDK_STAGE/sdks" sparse-checkout set iPhoneOS16.5.sdk
-          cp -R "$SDK_STAGE/sdks/iPhoneOS16.5.sdk" "$THEOS/sdks/"
-          ls -1 "$THEOS/sdks"
+      - name: Restore exact iOS SDK cache
+        id: sdk-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            .ci-sdk-cache/iPhoneOS16.5.sdk
+            .ci-sdk-cache/sdk-manifest-v1.json
+          key: ks999-sdk-v1-${{ runner.os }}-${{ runner.arch }}-0222fd5413cf4b9af096f37b4621afa2688572f7
 
-      - name: Install Theos dependencies
+      - name: Verify and install pinned iOS SDK (iPhoneOS16.5)
+        id: sdk-verified
+        timeout-minutes: 8
         run: |
-          set -euo pipefail
-          # The Intel runner may still link OpenSSL 1.1, blocking the OpenSSL 3 dependency.
-          if brew list --versions openssl@1.1 >/dev/null 2>&1; then
-            brew unlink openssl@1.1
-          fi
-          brew install ldid dpkg xz
-          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+          python3 .github/scripts/prepare-ci-sdk.py \
+            --cache-dir "$GITHUB_WORKSPACE/.ci-sdk-cache" \
+            --theos "$THEOS" \
+            --cache-hit "${{ steps.sdk-cache.outputs.cache-hit == 'true' && 'true' || 'false' }}"
+
+      - name: Save verified exact iOS SDK cache
+        if: success() && steps.sdk-verified.outcome == 'success' && steps.sdk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            .ci-sdk-cache/iPhoneOS16.5.sdk
+            .ci-sdk-cache/sdk-manifest-v1.json
+          key: ks999-sdk-v1-${{ runner.os }}-${{ runner.arch }}-0222fd5413cf4b9af096f37b4621afa2688572f7
+
+      - name: Install Theos dependencies (native bottles only)
+        timeout-minutes: 8
+        run: python3 .github/scripts/prepare-ci-dependencies.py
+
+      - name: Verify CI preparation regressions
+        run: python3 .github/scripts/test_ci_setup.py
 
       - name: 核验快手设置与直播控制区合同
         run: |

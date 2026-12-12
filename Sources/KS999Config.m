@@ -5,6 +5,9 @@ NSString *const KS999SplashAdRemovalKey = @"com.ygxmm.ks999.remove_splash_ads";
 NSString *const KS999BottomBarTransparentKey = @"com.ygxmm.ks999.bottom_bar_transparent";
 NSString *const KS999FeaturedAdFilterKey = @"com.ygxmm.ks999.filter_featured_ads";
 NSString *const KS999CommentInputHiddenKey = @"com.ygxmm.ks999.hide_comment_input_bar";
+NSString *const KS999HotEntryHiddenKey = @"com.ygxmm.ks999.hide_hot_entry";
+static dispatch_once_t ks999_hotEntryHiddenPreferenceOnce;
+static atomic_bool ks999_hotEntryHiddenPreferenceCache;
 static dispatch_once_t ks999_bottomBarPreferenceOnce;
 static atomic_bool ks999_bottomBarPreferenceCache;
 static dispatch_once_t ks999_featuredAdFilterPreferenceOnce;
@@ -74,4 +77,23 @@ void ks999_setCommentInputHiddenEnabled(BOOL enabled) {
     ks999_loadCommentInputHiddenPreference();
     [NSUserDefaults.standardUserDefaults setBool:enabled forKey:KS999CommentInputHiddenKey];
     atomic_store(&ks999_commentInputHiddenPreferenceCache, enabled);
+}
+
+static void ks999_loadHotEntryHiddenPreference(void) {
+    dispatch_once(&ks999_hotEntryHiddenPreferenceOnce, ^{
+        // Missing key is false; reads and opening settings never persist a default.
+        BOOL enabled = [NSUserDefaults.standardUserDefaults boolForKey:KS999HotEntryHiddenKey];
+        atomic_store(&ks999_hotEntryHiddenPreferenceCache, enabled);
+    });
+}
+
+BOOL ks999_isHotEntryHiddenEnabled(void) {
+    ks999_loadHotEntryHiddenPreference();
+    return atomic_load(&ks999_hotEntryHiddenPreferenceCache);
+}
+
+void ks999_setHotEntryHiddenEnabled(BOOL enabled) {
+    ks999_loadHotEntryHiddenPreference();
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:KS999HotEntryHiddenKey];
+    atomic_store(&ks999_hotEntryHiddenPreferenceCache, enabled);
 }

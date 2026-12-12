@@ -80,6 +80,7 @@ class UIContracts(unittest.TestCase):
             ('KS999KwaiFollowDetail','p_applyFixedColorViewBackgroundWithReason:'),
             ('KS999KwaiDetailGradient','_updateGradientViewHeight'),
             ('KS999KwaiQuicksilver','createPhotoLayoutInfoBy:'),
+            ('KS999HotEntryProvider','getModel'),
             ('KS999KwaiQuicksilver','setupBottomBar'),
             ('KS999KwaiVideoTable','scrollViewDidEndDragging:willDecelerate:'),
             ('KS999KwaiVideoTable','scrollViewDidEndDecelerating:'),
@@ -176,7 +177,7 @@ class UIContracts(unittest.TestCase):
         self.assertNotIn('setContentOffset', C)
 
     def test_settings_viewport_has_one_layout_owner(self):
-        self.assertRegex(C, r'initWithArrangedSubviews:@\[\s*heading, self\.splashCell, self\.bottomBarCell, self\.featuredAdFilterCell, self\.commentInputHiddenCell\s*\]')
+        self.assertRegex(C, r'initWithArrangedSubviews:@\[\s*heading, self\.splashCell, self\.bottomBarCell, self\.featuredAdFilterCell, self\.commentInputHiddenCell, self\.hotEntryHiddenCell\s*\]')
         self.assertIn('group.axis = UILayoutConstraintAxisVertical;', C)
         for old in ('UITableViewDataSource', 'UITableViewDelegate', 'UITableViewStylePlain',
                     'viewForHeaderInSection:', 'cellForRowAtIndexPath:', 'estimatedSectionHeaderHeight',
@@ -187,8 +188,8 @@ class UIContracts(unittest.TestCase):
             self.assertIn(f'[self.{cell}.heightAnchor constraintEqualToConstant:self.{height}]', C)
             self.assertIn(f'{cell}.rightSwitch.accessibilityLabel', C)
 
-    def test_four_persisted_function_rows_share_one_native_card(self):
-        self.assertEqual(C.count('ks999_makeNativeSettingCell('), 4)
+    def test_five_persisted_function_rows_share_one_native_card(self):
+        self.assertEqual(C.count('ks999_makeNativeSettingCell('), 5)
         self.assertIn('splashCell.delegate = page;', C)
         self.assertIn('bottomBarCell.delegate = page;', C)
         self.assertIn('splashItem.currentValue = @(ks999_isSplashAdRemovalEnabled());', C)
@@ -201,10 +202,13 @@ class UIContracts(unittest.TestCase):
         self.assertIn('bottomBarItem.cardShowsSeparator = YES;', C)
         self.assertIn('featuredAdFilterItem.lastInCard = NO;', C)
         self.assertIn('featuredAdFilterItem.cardShowsSeparator = YES;', C)
-        self.assertIn('commentInputHiddenItem.lastInCard = YES;', C)
-        self.assertIn('commentInputHiddenItem.cardShowsSeparator = NO;', C)
+        self.assertIn('commentInputHiddenItem.lastInCard = NO;', C)
+        self.assertIn('commentInputHiddenItem.cardShowsSeparator = YES;', C)
+        self.assertIn('hotEntryHiddenItem.firstInCard = NO;', C)
+        self.assertIn('hotEntryHiddenItem.lastInCard = YES;', C)
+        self.assertIn('hotEntryHiddenItem.cardShowsSeparator = NO;', C)
         opening = C.split('void ks999_openSettings(', 1)[1]
-        for row in ('splash','bottomBar','featuredAdFilter','commentInputHidden'):
+        for row in ('splash','bottomBar','featuredAdFilter','commentInputHidden','hotEntryHidden'):
             self.assertLess(opening.index(f'ks999_validNativeSwitchCell({row}Cell, {row}Item)'),
                             opening.index('[navigation pushViewController:page animated:YES];'))
         self.assertIn('cell.baseSettingItem == item && [cell.rightSwitch isKindOfClass:UISwitch.class]', C)
