@@ -104,9 +104,11 @@ def metadata(brew, name):
         info = entries[0]
         # `brew info --json=v2` can expose default-platform data plus variations.
         # Only the validated host's exact variant may override dependency fields.
-        variations = info.get('variations')
+        variations = info.get('variations', {})
+        if variations is None:
+            variations = {}
         if not isinstance(variations, dict):
-            raise ValueError('missing/invalid platform variations')
+            raise ValueError('invalid platform variations')
         variant = variations.get(TAG, {})
         if not isinstance(variant, dict):
             raise ValueError('invalid native platform variation')

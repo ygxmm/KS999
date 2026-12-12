@@ -184,6 +184,29 @@ class Dependencies(unittest.TestCase):
             with self.assertRaises(deps.SetupError):
                 deps.host()
 
+    def test_homebrew_v2_without_variations_uses_formula_defaults(self):
+        original = copy.deepcopy(self.info['ldid'])
+        self.info['ldid']['dependencies'] = ['crypto']
+        for mode in ('missing', 'null', 'empty', 'other-platform'):
+            with self.subTest(mode=mode):
+                self.info['ldid'] = copy.deepcopy(original)
+                self.info['ldid']['dependencies'] = ['crypto']
+                if mode == 'missing':
+                    self.info['ldid'].pop('variations')
+                elif mode == 'null':
+                    self.info['ldid']['variations'] = None
+                elif mode == 'empty':
+                    self.info['ldid']['variations'] = {}
+                else:
+                    self.info['ldid']['variations'] = {
+                        'arm64_tahoe': {'dependencies': ['wrong-platform-only']}}
+                self.assertEqual(['base', 'crypto', 'ldid'],
+                                 deps.plan('/opt/homebrew/bin/brew', ['ldid']))
+    def test_malformed_variations_still_fail_closed(self):
+        self.info['ldid']['variations'] = ['not-a-platform-map']
+        with self.assertRaises(deps.SetupError):
+            deps.plan('/opt/homebrew/bin/brew', ['ldid'])
+
     def test_actual_host_variations_override_default_dependencies(self):
         self.info['ldid']['dependencies'] = ['not-on-native-host']
         self.info['ldid']['variations'] = {'arm64_sequoia': {'dependencies': ['crypto']}}
