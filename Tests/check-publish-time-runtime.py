@@ -127,6 +127,19 @@ class SourceContracts(unittest.TestCase):
         self.assertNotIn('NSValue valueWithPointer', SRC)
         self.assertIn('a.milliseconds == b.milliseconds', body('ks999_ptSame'))
 
+    def test_refresh_discovers_only_relevant_scene_windows(self):
+        refresh = body('ks999_ptRefresh')
+        self.assertIn('UIApplication.sharedApplication.connectedScenes', refresh)
+        self.assertIn('isKindOfClass:UIWindowScene.class', refresh)
+        self.assertIn('UISceneActivationStateForegroundActive', refresh)
+        self.assertIn('UISceneActivationStateForegroundInactive', refresh)
+        self.assertIn('((UIWindowScene *)scene).windows', refresh)
+        self.assertIn('window.isKeyWindow && !window.hidden', refresh)
+        self.assertNotIn('UIApplication.sharedApplication.windows', refresh)
+        self.assertIn('sceneCount > 16', refresh)
+        self.assertIn('count > 16', refresh)
+        self.assertNotIn('Wno-deprecated', SRC)
+
     def test_visibility_and_color_notification(self):
         self.assertIn('ks999_ptRelative(label.text)', body('ks999_ptSuppress'))
         restore = body('ks999_ptRestoreHidden')

@@ -399,10 +399,17 @@ static void ks999_ptRefresh(void) {
     // No captured model/group in queued work: all bindings are resolved at execution.
     for (UIView *group in ks999_ptGroups.allObjects) ks999_ptApply(group);
     if (ks999_isPublishTimeEnabled()) {
-        NSUInteger count = 0;
-        for (UIWindow *window in UIApplication.sharedApplication.windows) {
-            if (++count > 16) break;
-            if (window.isKeyWindow) ks999_ptScan(window);
+        NSUInteger count = 0, sceneCount = 0;
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (++sceneCount > 16) break;
+            if (![scene isKindOfClass:UIWindowScene.class] ||
+                (scene.activationState != UISceneActivationStateForegroundActive &&
+                 scene.activationState != UISceneActivationStateForegroundInactive)) continue;
+            // Discover within a relevant scene; UIApplication.windows is deprecated.
+            for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+                if (++count > 16) return;
+                if (window.isKeyWindow && !window.hidden) ks999_ptScan(window);
+            }
         }
     }
 }
