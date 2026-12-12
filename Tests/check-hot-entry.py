@@ -68,21 +68,28 @@ class HotEntrySourceContracts(unittest.TestCase):
                       'method_getArgumentType(method, 0', 'method_getArgumentType(method, 1',
                       'strcmp(result, returnType) == 0', 'strcmp(selfType, @encode(id)) == 0',
                       'strcmp(commandType, @encode(SEL)) == 0', 'object_getClass(object)',
-                      '@encode(long long)', '@encode(void)'):
+                      '@encode(id)', '@encode(void)'):
             self.assertIn(token, MODULE)
         self.assertNotIn('respondsToSelector:', MODULE + HOOK)
 
-    def test_current_source_four_and_current_model_only(self):
+    def test_current_provider_slot_and_current_model_only_no_type_allowlist(self):
         f = body(MODULE, 'id ks999_filterHotEntryModel(')
         for token in ('!NSThread.isMainThread', '!ks999_isHotEntryHiddenEnabled() || !originalModel',
+                      'ks999_hotEntryIsProvider(provider)', '@selector(getModel), @encode(id)',
                       '@"KSSlideBottomCommonEntryModel"', '@selector(elementModel)) != originalModel',
-                      '!ks999_hotEntryCurrentGroup(provider)', '@"KSFeed"', '@"KSPhotoMeta"',
-                      '@"KSBottomEntryInfo"', '@selector(feed)', '@selector(photoMeta)',
-                      '@selector(bottomEntryInfo)', 'sourceType != 4', '@catch', 'return originalModel;'):
+                      'id group = ks999_hotEntryCurrentGroup(provider)',
+                      'ks999_hotEntryCurrentGroup(provider) != group', '@catch', 'return originalModel;'):
             self.assertIn(token, f)
         self.assertEqual(f.count('return nil;'), 1)
-        self.assertEqual(f.count('objc_msgSend)(info, @selector(bottomBizType))'), 2)
-        self.assertIn('objc_msgSend)(info, @selector(bottomBizType)) != 4', f)
+        self.assertGreaterEqual(f.count('@selector(elementModel)) != originalModel'), 2)
+        self.assertEqual(f.count('ks999_isHotEntryHiddenEnabled()'), 2)
+        for token in ('sourceType', 'bottomBizType', '@selector(feed)', '@selector(photoMeta)',
+                      '@selector(bottomEntryInfo)', '@"KSFeed"', '@"KSPhotoMeta"', '@"KSBottomEntryInfo"'):
+            self.assertNotIn(token, f)
+        self.assertNotRegex(f, r'\b(?:4|14|38|999)\b')
+        provider = body(MODULE, 'static BOOL ks999_hotEntryIsProvider(')
+        self.assertIn('object_getClass(provider) == cls', provider)
+        self.assertIn('NSClassFromString(@"KSSlideBottomCommonEntryProvider")', provider)
         self.assertNotIn('reloadData', f)
         self.assertNotIn('ks999_refreshHotEntryGroups(', f)
 
@@ -126,7 +133,9 @@ class HotEntrySourceContracts(unittest.TestCase):
         opening = body(SETTINGS, 'void ks999_openSettings(')
         change = body(SETTINGS, '- (void)settingItemCell:')
         self.assertEqual(opening.count('ks999_makeNativeSettingCell('), 5)
-        self.assertIn('ks999_makeNativeSetting(@"隐藏热点横条", KS999HotEntryHiddenKey, YES)', opening)
+        self.assertIn('ks999_makeNativeSetting(@"隐藏底部入口横条", KS999HotEntryHiddenKey, YES)', opening)
+        self.assertIn('hotEntryHiddenCell.rightSwitch.accessibilityHint = @"隐藏此底部入口位的热点、相关搜索等横条，由原生自动重排作者、文案及右侧操作。";', opening)
+        self.assertNotIn('隐藏热点横条', opening)
         self.assertIn('hotEntryHiddenItem.lastInCard = YES;', opening)
         self.assertIn('hotEntryHiddenItem.cardShowsSeparator = NO;', opening)
         self.assertIn('commentInputHiddenItem.lastInCard = NO;', opening)
@@ -224,21 +233,10 @@ class Coordinator:
             self.providers.add(provider)
             if not self.enabled or original is None:
                 return original
-            if original.kind != 'KSSlideBottomCommonEntryModel' or provider.call('elementModel', OBJECT_ABI) is not original or not current_group(provider):
+            if original.kind != 'KSSlideBottomCommonEntryModel' or provider.call('elementModel', OBJECT_ABI) is not original:
                 return original
-            feed = provider.call('feed', OBJECT_ABI)
-            if not feed or feed.kind != 'KSFeed':
-                return original
-            meta = feed.call('photoMeta', OBJECT_ABI)
-            if not meta or meta.kind != 'KSPhotoMeta':
-                return original
-            info = meta.call('bottomEntryInfo', OBJECT_ABI)
-            if not info or info.kind != 'KSBottomEntryInfo':
-                return original
-            source = info.call('bottomBizType', INTEGER_ABI)
-            if source != 4 or provider.call('feed', OBJECT_ABI) is not feed or feed.call('photoMeta', OBJECT_ABI) is not meta or meta.call('bottomEntryInfo', OBJECT_ABI) is not info or provider.call('elementModel', OBJECT_ABI) is not original:
-                return original
-            if info.call('bottomBizType', INTEGER_ABI) != 4:
+            group = current_group(provider)
+            if not group or provider.call('elementModel', OBJECT_ABI) is not original or current_group(provider) is not group or provider.call('elementModel', OBJECT_ABI) is not original or not self.enabled:
                 return original
             return None
         except Exception:
@@ -299,30 +297,40 @@ class HotEntryIndependentModels(unittest.TestCase):
         self.assertIs(c.hook(p), p.values['elementModel'])
         self.assertEqual(p.native_calls, calls + 1)
 
-    def test_source_four_only_native_once(self):
+    def test_type_four_native_once(self):
         c, p, _ = self.fixture()
         c.enabled = True
         calls = p.native_calls
         self.assertIsNone(c.hook(p))
         self.assertEqual(p.native_calls, calls + 1)
 
-    def test_every_nonfour_including_unknown_14_38_survives(self):
+    def test_same_legal_slot_hides_related_search_and_other_integer_types(self):
         c, p, _ = self.fixture()
         c.enabled = True
-        for source in (0, 1, 3, 5, 14, 38, -1, 999, None):
+        for source in (4, 14, 38, 0, 1, 3, 5, -1, 999):
             with self.subTest(source=source):
                 p.info.values['bottomBizType'] = source
-                self.assertIs(c.hook(p), p.values['elementModel'])
+                calls = p.native_calls
+                self.assertIsNone(c.hook(p))
+                self.assertEqual(p.native_calls, calls + 1)
 
-    def test_missing_meta_nil_original_and_wrong_model(self):
+    def test_missing_business_metadata_does_not_gate_valid_native_model(self):
         c, p, _ = self.fixture()
         c.enabled = True
         p.values['feed'].values['photoMeta'] = None
-        self.assertIs(c.hook(p), p.values['elementModel'])
-        p.values['elementModel'] = None
         self.assertIsNone(c.hook(p))
-        p.values['elementModel'] = Native('UnknownModel')
-        self.assertIs(c.hook(p), p.values['elementModel'])
+        p.values['feed'] = None
+        self.assertIsNone(c.hook(p))
+
+    def test_nil_original_and_wrong_model_pass_through_native_once(self):
+        c, p, _ = self.fixture()
+        c.enabled = True
+        for model in (None, Native('UnknownModel')):
+            with self.subTest(model=model):
+                p.values['elementModel'] = model
+                calls = p.native_calls
+                self.assertIs(c.hook(p), model)
+                self.assertEqual(p.native_calls, calls + 1)
 
     def test_offthread_and_getter_exception_fail_open(self):
         c, p, _ = self.fixture()
@@ -331,21 +339,27 @@ class HotEntryIndependentModels(unittest.TestCase):
         c.main = True
         def throws():
             raise RuntimeError('getter failure')
-        p.callbacks['feed'] = throws
+        p.callbacks['elementModel'] = throws
         self.assertIs(c.hook(p), p.values['elementModel'])
 
     def test_bad_return_argument_count_self_and_cmd_abi_fail_open(self):
-        for name in ('feed', 'elementModel', 'modelListener', 'getModel'):
+        for name in ('elementModel', 'modelListener', 'getModel'):
             for abi in (('q', 2, '@', ':'), ('@', 3, '@', ':'), ('@', 2, '#', ':'), ('@', 2, '@', '@')):
                 with self.subTest(name=name, abi=abi):
                     c, p, _ = self.fixture()
                     c.enabled = True
                     p.abis[name] = abi
                     self.assertIs(c.hook(p), p.values['elementModel'])
-        c, p, _ = self.fixture()
-        c.enabled = True
-        p.info.abis['bottomBizType'] = OBJECT_ABI
-        self.assertIs(c.hook(p), p.values['elementModel'])
+        for name, expected in (('providers', OBJECT_ABI), ('reloadData', VOID_ABI)):
+            for abi in (None, ('q', 2, '@', ':'), (expected[0], 3, '@', ':'),
+                        (expected[0], 2, '#', ':'), (expected[0], 2, '@', '@')):
+                with self.subTest(group_selector=name, abi=abi):
+                    c, p, g = self.fixture()
+                    c.enabled = True
+                    g.abis[name] = abi
+                    self.assertIs(c.hook(p), p.values['elementModel'])
+                    c.refresh()
+                    self.assertEqual(g.reloads, 0)
 
     def test_returned_model_must_be_current_element_model(self):
         c, p, _ = self.fixture()
@@ -354,29 +368,80 @@ class HotEntryIndependentModels(unittest.TestCase):
         p.values['elementModel'] = Native('KSSlideBottomCommonEntryModel')
         self.assertIs(c.filter(p, old), old)
 
-    def test_same_info_reused_type_changes_during_identity_recheck(self):
-        c, p, _ = self.fixture()
+    def test_model_changes_during_owner_validation_fail_open(self):
+        c, p, g = self.fixture()
         c.enabled = True
-        info = p.info
-        meta = p.values['feed'].values['photoMeta']
-        calls = [0]
-        def mutate_on_second_info_read():
-            calls[0] += 1
-            if calls[0] == 2:
-                info.values['bottomBizType'] = 38
-        meta.callbacks['bottomEntryInfo'] = mutate_on_second_info_read
-        self.assertIs(c.hook(p), p.values['elementModel'])
-        self.assertIs(p.info, info)
-        self.assertEqual(info.values['bottomBizType'], 38)
+        original = p.values['elementModel']
+        g.callbacks['providers'] = lambda: p.values.update(elementModel=Native('KSSlideBottomCommonEntryModel'))
+        self.assertIs(c.hook(p), original)
 
-    def test_same_provider_reuse_reclassifies_current_source(self):
+    def test_same_provider_reuse_hides_current_slot_across_business_types(self):
         c, p, _ = self.fixture()
         c.enabled = True
         self.assertIsNone(c.hook(p))
         other = Provider()
         p.values['feed'] = other.values['feed']
         p.info.values['bottomBizType'] = 14
+        p.values['elementModel'] = other.values['elementModel']
+        self.assertIsNone(c.hook(p))
+        p.info.values['bottomBizType'] = 999
+        self.assertIsNone(c.hook(p))
+
+    def test_wrong_provider_and_other_group_member_survive(self):
+        for kind in ('OtherProvider', 'KSSlideBottomCommonEntryProviderSubclass'):
+            with self.subTest(kind=kind):
+                c, p, g = self.fixture()
+                other = Provider(kind=kind)
+                other.values['modelListener'] = g
+                g.values['providers'].append(other)
+                c.enabled = True
+                self.assertIsNone(c.hook(p))
+                calls = other.native_calls
+                self.assertIs(c.hook(other), other.values['elementModel'])
+                self.assertEqual(other.native_calls, calls + 1)
+                self.assertNotIn(other, c.providers)
+
+    def test_stale_listener_membership_and_owner_rebound_fail_open(self):
+        for failure in ('listener', 'membership', 'owner_rebound'):
+            with self.subTest(failure=failure):
+                c, p, g = self.fixture()
+                c.enabled = True
+                original = p.values['elementModel']
+                if failure == 'listener':
+                    g.callbacks['providers'] = lambda: p.values.update(modelListener=None)
+                elif failure == 'membership':
+                    calls = [0]
+                    def detach():
+                        calls[0] += 1
+                        if calls[0] == 2:
+                            g.values['providers'] = []
+                    g.callbacks['providers'] = detach
+                else:
+                    replacement = Group(kind='KSSlideGroup')
+                    replacement.values['providers'] = [p]
+                    calls = [0]
+                    def rebind():
+                        calls[0] += 1
+                        if calls[0] == 2:
+                            p.values['modelListener'] = replacement
+                    p.callbacks['elementModel'] = rebind
+                self.assertIs(c.hook(p), original)
+
+    def test_toggle_off_during_owner_check_fail_open(self):
+        c, p, g = self.fixture()
+        c.enabled = True
+        g.callbacks['providers'] = lambda: setattr(c, 'enabled', False)
         self.assertIs(c.hook(p), p.values['elementModel'])
+
+    def test_offthread_does_not_discover_or_refresh_and_calls_native_once(self):
+        c, p = Coordinator(), Provider()
+        g = Group(p)
+        c.enabled, c.main = True, False
+        self.assertIs(c.hook(p), p.values['elementModel'])
+        self.assertEqual(p.native_calls, 1)
+        self.assertEqual(len(c.providers), 0)
+        c.refresh()
+        self.assertEqual(g.reloads, 0)
 
     def test_current_owner_membership_class_and_reload_abi(self):
         for failure in ('owner', 'membership', 'class', 'reload', 'providers'):

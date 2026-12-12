@@ -286,7 +286,7 @@ void ks999_openSettings(UIResponder *source) {
     commentInputHiddenItem.lastInCard = NO;
     commentInputHiddenItem.cardShowsSeparator = YES;
 
-    KSSettingItem *hotEntryHiddenItem = ks999_makeNativeSetting(@"隐藏热点横条", KS999HotEntryHiddenKey, YES);
+    KSSettingItem *hotEntryHiddenItem = ks999_makeNativeSetting(@"隐藏底部入口横条", KS999HotEntryHiddenKey, YES);
     if (![hotEntryHiddenItem isKindOfClass:itemClass]) return;
     hotEntryHiddenItem.image = ks999_systemIcon(@"flame");
     hotEntryHiddenItem.currentValue = @(ks999_isHotEntryHiddenEnabled());
@@ -344,7 +344,7 @@ void ks999_openSettings(UIResponder *source) {
     hotEntryHiddenCell.accessibilityIdentifier = @"com.ygxmm.ks999.hot-entry-hidden-row";
     hotEntryHiddenCell.rightSwitch.accessibilityLabel = hotEntryHiddenItem.title;
     hotEntryHiddenCell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.hot-entry-hidden-switch";
-    hotEntryHiddenCell.rightSwitch.accessibilityHint = @"隐藏已识别的热点横条，由原生自动重排作者、文案及右侧操作。";
+    hotEntryHiddenCell.rightSwitch.accessibilityHint = @"隐藏此底部入口位的热点、相关搜索等横条，由原生自动重排作者、文案及右侧操作。";
     hotEntryHiddenCell.delegate = page;
     page.title = KS999DisplayName;
     page.nativeBackground = owner.viewIfLoaded.backgroundColor;
