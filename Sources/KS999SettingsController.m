@@ -1,11 +1,14 @@
 #import "KS999SettingsController.h"
 #import "KS999AboutController.h"
+#import "KS999PublishTimeSettingsController.h"
 #import "KS999NativeFactory.h"
 #import "KS999Config.h"
 #import "KS999BottomBar.h"
 #import "KS999HotEntry.h"
 #import <objc/message.h>
 #import <math.h>
+#import <objc/runtime.h>
+#include <string.h>
 
 NSString *const KS999DisplayName = @"视频全屏+底栏透明";
 
@@ -40,6 +43,57 @@ BOOL ks999_nativeSettingsAvailable(void) {
         class_getClassMethod(cell, @selector(cellHeightWithItem:));
 }
 
+// Validate the private selectors used by these rows before any typed dispatch.
+static BOOL ks999_publishTimeMethodABI(Class cls, SEL selector, BOOL classMethod,
+                                       char result, const char *arguments) {
+    Method method = classMethod ? class_getClassMethod(cls, selector) : class_getInstanceMethod(cls, selector);
+    if (!method) return NO;
+    NSMethodSignature *signature = [NSMethodSignature signatureWithObjCTypes:method_getTypeEncoding(method)];
+    if (!signature || signature.numberOfArguments != strlen(arguments) + 2 ||
+        signature.methodReturnType[0] != result) return NO;
+    for (NSUInteger i = 0; i < strlen(arguments); i++)
+        if ([signature getArgumentTypeAtIndex:i + 2][0] != arguments[i]) return NO;
+    return YES;
+}
+
+static BOOL ks999_publishTimeNativeABI(void) {
+    Class item = NSClassFromString(@"KSSettingItem");
+    Class cell = NSClassFromString(@"KSSettingItemCell");
+    if (![item isSubclassOfClass:NSObject.class] || ![cell isSubclassOfClass:UITableViewCell.class]) return NO;
+    for (NSString *name in @[@"setTitle:", @"setSettingKey:", @"setCurrentValue:", @"setImage:", @"setIndicatorImage:"])
+        if (!ks999_publishTimeMethodABI(item, NSSelectorFromString(name), NO, 'v', "@")) return NO;
+    char booleanArguments[] = { @encode(BOOL)[0], 0 };
+    for (NSString *name in @[@"setUsesCardStyle:", @"setFirstInCard:", @"setLastInCard:", @"setCardShowsSeparator:"])
+        if (!ks999_publishTimeMethodABI(item, NSSelectorFromString(name), NO, 'v', booleanArguments)) return NO;
+    return ks999_publishTimeMethodABI(item, @selector(setSettingItemType:), NO, 'v', @encode(long long)) &&
+        ks999_publishTimeMethodABI(item, @selector(title), NO, '@', "") &&
+        ks999_publishTimeMethodABI(item, @selector(settingKey), NO, '@', "") &&
+        ks999_publishTimeMethodABI(cell, @selector(updateUIWithItem:), NO, 'v', "@") &&
+        ks999_publishTimeMethodABI(cell, @selector(baseSettingItem), NO, '@', "") &&
+        ks999_publishTimeMethodABI(cell, @selector(rightSwitch), NO, '@', "") &&
+        ks999_publishTimeMethodABI(cell, @selector(setDelegate:), NO, 'v', "@") &&
+        ks999_publishTimeMethodABI(cell, @selector(cellHeightWithItem:), YES, @encode(double)[0], "@");
+}
+
+// Same native navigation row as About; this control is the sole activation owner.
+@interface KS999PublishTimeRow : UIControl
+@property (nonatomic, strong) KSSettingItemCell *nativeCell;
+@property (nonatomic, strong) KSSettingItem *item;
+@property (nonatomic, copy) BOOL (^activate)(void);
+@end
+@implementation KS999PublishTimeRow
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    [self.nativeCell setHighlighted:highlighted animated:NO];
+}
+- (void)ks999_handleTap {
+    [self accessibilityActivate];
+}
+- (BOOL)accessibilityActivate {
+    return NSThread.isMainThread && self.enabled && self.window && self.activate && self.activate();
+}
+@end
+
 // 设置页的背景覆盖导航区，开关沿用快手的原生控件。
 @interface KS999SettingsController : UIViewController
 @property (nonatomic, strong) UIScrollView *scrollView;
@@ -48,6 +102,9 @@ BOOL ks999_nativeSettingsAvailable(void) {
 @property (nonatomic, strong) KSSettingItemCell *featuredAdFilterCell;
 @property (nonatomic, strong) KSSettingItemCell *commentInputHiddenCell;
 @property (nonatomic, strong) KSSettingItemCell *hotEntryHiddenCell;
+@property (nonatomic, strong) KS999PublishTimeRow *publishTimeRow;
+@property (nonatomic, strong) KSSettingItemCell *adFloatCell;
+@property (nonatomic) CGFloat adFloatHeight;
 @property (nonatomic) CGFloat splashHeight;
 @property (nonatomic) CGFloat bottomBarHeight;
 @property (nonatomic) CGFloat featuredAdFilterHeight;
@@ -58,6 +115,7 @@ BOOL ks999_nativeSettingsAvailable(void) {
 @property (nonatomic) BOOL previousNavigationHidden;
 @property (nonatomic) BOOL navigationTaken;
 - (BOOL)ks999_openAboutSection:(KS999AboutSection)section;
+- (BOOL)ks999_openPublishTimePage:(KS999PublishTimeRow *)sender;
 @end
 
 @implementation KS999SettingsController
@@ -104,10 +162,31 @@ BOOL ks999_nativeSettingsAvailable(void) {
     self.featuredAdFilterCell.translatesAutoresizingMaskIntoConstraints = NO;
     self.commentInputHiddenCell.translatesAutoresizingMaskIntoConstraints = NO;
     self.hotEntryHiddenCell.translatesAutoresizingMaskIntoConstraints = NO;
-    UIStackView *group = [[UIStackView alloc] initWithArrangedSubviews:@[
+    NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithArray:@[
         heading, self.splashCell, self.bottomBarCell, self.featuredAdFilterCell, self.commentInputHiddenCell, self.hotEntryHiddenCell
     ]];
+    // The optional navigation row never inserts a nil view into the legacy card.
+    if (self.publishTimeRow) {
+        self.publishTimeRow.translatesAutoresizingMaskIntoConstraints = NO;
+        [rows addObject:self.publishTimeRow];
+    }
+    UIStackView *group = [[UIStackView alloc] initWithArrangedSubviews:rows];
     group.axis = UILayoutConstraintAxisVertical;
+    // A separate optional card leaves the original five switches and time link intact.
+    if (self.adFloatCell && isfinite(self.adFloatHeight) && self.adFloatHeight > 0) {
+        UIView *adSpacing = [UIView new];
+        [adSpacing.heightAnchor constraintEqualToConstant:16].active = YES;
+        UILabel *adTitle = ks999_makeSettingsGroupTitle(@"广告浮窗");
+        UIStackView *adHeading = [[UIStackView alloc] initWithArrangedSubviews:@[adTitle]];
+        adHeading.layoutMarginsRelativeArrangement = YES;
+        adHeading.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(8, 16, 8, 16);
+        self.adFloatCell.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.adFloatCell.heightAnchor constraintEqualToConstant:self.adFloatHeight].active = YES;
+        UIStackView *adGroup = [[UIStackView alloc] initWithArrangedSubviews:@[adHeading, self.adFloatCell]];
+        adGroup.axis = UILayoutConstraintAxisVertical;
+        [group addArrangedSubview:adSpacing];
+        [group addArrangedSubview:adGroup];
+    }
     __weak typeof(self) weakSelf = self;
     UIStackView *about = ks999_makeAboutGroup(^BOOL(KS999AboutSection section) {
         return [weakSelf ks999_openAboutSection:section];
@@ -144,6 +223,13 @@ BOOL ks999_nativeSettingsAvailable(void) {
         [self.hotEntryHiddenCell.heightAnchor constraintEqualToConstant:self.hotEntryHiddenHeight]
     ]];
     [self ks999_applyPageAppearance];
+}
+- (BOOL)ks999_openPublishTimePage:(KS999PublishTimeRow *)sender {
+    if (!NSThread.isMainThread || sender != self.publishTimeRow || !sender.enabled ||
+        !sender.window || sender.window != self.viewIfLoaded.window ||
+        sender.nativeCell.baseSettingItem != sender.item ||
+        ![sender.item.settingKey isEqualToString:@"com.ygxmm.ks999.publish-time-settings"]) return NO;
+    return ks999_openPublishTimeSettings(self, self.nativeBackground, self.previousNavigationHidden);
 }
 - (BOOL)ks999_openAboutSection:(KS999AboutSection)section {
     UINavigationController *navigation = self.navigationController;
@@ -188,7 +274,8 @@ BOOL ks999_nativeSettingsAvailable(void) {
     if (!self.navigationTaken || self.navigationController != self.managedNavigation) return;
     UINavigationController *navigation = self.managedNavigation;
     // 关于详情仍属于插件设置栈，暂不归还进入插件前的导航栏显隐状态。
-    if ([navigation.topViewController isKindOfClass:KS999AboutController.class] &&
+    if (([navigation.topViewController isKindOfClass:KS999AboutController.class] ||
+         [navigation.topViewController isKindOfClass:KS999PublishTimeSettingsController.class]) &&
         [navigation.viewControllers containsObject:self]) return;
     BOOL previousHidden = self.previousNavigationHidden;
     id<UIViewControllerTransitionCoordinator> transition = self.transitionCoordinator;
@@ -215,7 +302,7 @@ BOOL ks999_nativeSettingsAvailable(void) {
         ![sender isKindOfClass:UISwitch.class]) return;
     if (cell != self.splashCell && cell != self.bottomBarCell &&
         cell != self.featuredAdFilterCell && cell != self.commentInputHiddenCell &&
-        cell != self.hotEntryHiddenCell) return;
+        cell != self.hotEntryHiddenCell && cell != self.adFloatCell) return;
     KSSettingItem *item = cell.baseSettingItem;
     if (!ks999_validNativeSwitchCell(cell, item) || sender != cell.rightSwitch ||
         ![item.settingKey isKindOfClass:NSString.class]) return;
@@ -240,9 +327,81 @@ BOOL ks999_nativeSettingsAvailable(void) {
         item.currentValue = @(sender.isOn);
         ks999_setHotEntryHiddenEnabled(sender.isOn);
         ks999_refreshHotEntryGroups();
+    } else if (cell == self.adFloatCell && sender == self.adFloatCell.rightSwitch &&
+               [item.settingKey isEqualToString:KS999AdFloatHiddenKey]) {
+        item.currentValue = @(sender.isOn);
+        ks999_setAdFloatHiddenEnabled(sender.isOn);
     }
 }
 @end
+
+static BOOL ks999_addOptionalAdFloatSettings(KS999SettingsController *page) {
+    if (!NSThread.isMainThread || !ks999_publishTimeNativeABI()) return NO;
+    Class itemClass = NSClassFromString(@"KSSettingItem");
+    KSSettingItem *item = ks999_makeNativeSetting(@"屏蔽广告浮窗", KS999AdFloatHiddenKey, YES);
+    if (![item isKindOfClass:itemClass]) return NO;
+    item.image = ks999_systemIcon(@"rectangle.badge.xmark");
+    item.currentValue = @(ks999_isAdFloatHiddenEnabled());
+    item.firstInCard = YES;
+    item.lastInCard = YES;
+    item.cardShowsSeparator = NO;
+    KSSettingItemCell *cell = ks999_makeNativeSettingCell(item, nil);
+    if (!ks999_validNativeSwitchCell(cell, item)) return NO;
+    CGFloat height = [cell.class cellHeightWithItem:item];
+    if (!isfinite(height) || height <= 0) return NO;
+    page.adFloatCell = cell;
+    page.adFloatHeight = height;
+    cell.delegate = page;
+    cell.accessibilityIdentifier = @"com.ygxmm.ks999.ad-float-row";
+    cell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.ad-float-switch";
+    cell.rightSwitch.accessibilityLabel = item.title;
+    cell.rightSwitch.accessibilityHint = @"隐藏已识别的悬浮推广挂件，不屏蔽正常弹窗和播放控件。";
+    return YES;
+}
+
+static BOOL ks999_addOptionalPublishTimeSettings(KS999SettingsController *page) {
+    // ABI/factory failure only omits the navigation row, never the legacy five.
+    if (!NSThread.isMainThread || !ks999_publishTimeNativeABI()) return NO;
+    Class itemClass = NSClassFromString(@"KSSettingItem");
+    KSSettingItem *publishTimeItem = ks999_makeNativeSetting(@"发布时间", @"com.ygxmm.ks999.publish-time-settings", NO);
+    if (![publishTimeItem isKindOfClass:itemClass]) return NO;
+    publishTimeItem.settingItemType = 2;
+    publishTimeItem.image = ks999_systemIcon(@"clock");
+    publishTimeItem.indicatorImage = ks999_systemIcon(@"chevron.forward");
+    publishTimeItem.firstInCard = NO;
+    publishTimeItem.lastInCard = YES;
+    publishTimeItem.cardShowsSeparator = NO;
+    KSSettingItemCell *publishTimeCell = ks999_makeNativeSettingCell(publishTimeItem, nil);
+    if (![publishTimeCell isKindOfClass:NSClassFromString(@"KSSettingItemCell")] ||
+        publishTimeCell.baseSettingItem != publishTimeItem) return NO;
+    CGFloat publishTimeHeight = [publishTimeCell.class cellHeightWithItem:publishTimeItem];
+    if (!isfinite(publishTimeHeight) || publishTimeHeight <= 0) return NO;
+    KS999PublishTimeRow *row = [KS999PublishTimeRow new];
+    row.nativeCell = publishTimeCell;
+    row.item = publishTimeItem;
+    row.isAccessibilityElement = YES;
+    row.accessibilityLabel = publishTimeItem.title;
+    row.accessibilityTraits = UIAccessibilityTraitButton;
+    row.accessibilityIdentifier = @"com.ygxmm.ks999.publish-time-settings";
+    row.accessibilityHint = @"打开发布时间开关与颜色代码设置。";
+    __weak KS999SettingsController *weakPage = page;
+    __weak KS999PublishTimeRow *weakRow = row;
+    row.activate = ^BOOL { return [weakPage ks999_openPublishTimePage:weakRow]; };
+    [row addTarget:row action:@selector(ks999_handleTap) forControlEvents:UIControlEventTouchUpInside];
+    publishTimeCell.userInteractionEnabled = NO;
+    publishTimeCell.accessibilityElementsHidden = YES;
+    publishTimeCell.translatesAutoresizingMaskIntoConstraints = NO;
+    [row addSubview:publishTimeCell];
+    [NSLayoutConstraint activateConstraints:@[
+        [row.heightAnchor constraintEqualToConstant:publishTimeHeight],
+        [publishTimeCell.topAnchor constraintEqualToAnchor:row.topAnchor],
+        [publishTimeCell.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
+        [publishTimeCell.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+        [publishTimeCell.trailingAnchor constraintEqualToAnchor:row.trailingAnchor]
+    ]];
+    page.publishTimeRow = row;
+    return YES;
+}
 
 void ks999_openSettings(UIResponder *source) {
     if (!NSThread.isMainThread || !ks999_nativeSettingsAvailable()) return;
@@ -291,8 +450,11 @@ void ks999_openSettings(UIResponder *source) {
     hotEntryHiddenItem.image = ks999_systemIcon(@"flame");
     hotEntryHiddenItem.currentValue = @(ks999_isHotEntryHiddenEnabled());
     hotEntryHiddenItem.firstInCard = NO;
-    hotEntryHiddenItem.lastInCard = YES;
-    hotEntryHiddenItem.cardShowsSeparator = NO;
+    KS999SettingsController *page = [KS999SettingsController new];
+    ks999_addOptionalAdFloatSettings(page); // A failed optional row cannot abort the old page.
+    BOOL hasPublishTimeSettings = ks999_addOptionalPublishTimeSettings(page);
+    hotEntryHiddenItem.lastInCard = !hasPublishTimeSettings;
+    hotEntryHiddenItem.cardShowsSeparator = hasPublishTimeSettings;
 
     KSSettingItemCell *splashCell = ks999_makeNativeSettingCell(splashItem, nil);
     KSSettingItemCell *bottomBarCell = ks999_makeNativeSettingCell(bottomBarItem, nil);
@@ -315,7 +477,6 @@ void ks999_openSettings(UIResponder *source) {
         !isfinite(commentInputHiddenHeight) || commentInputHiddenHeight <= 0 ||
         !isfinite(hotEntryHiddenHeight) || hotEntryHiddenHeight <= 0) return;
 
-    KS999SettingsController *page = [KS999SettingsController new];
     page.splashCell = splashCell;
     page.bottomBarCell = bottomBarCell;
     page.featuredAdFilterCell = featuredAdFilterCell;
