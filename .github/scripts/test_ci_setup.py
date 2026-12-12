@@ -260,6 +260,102 @@ class Dependencies(unittest.TestCase):
             self.assertTrue(any(c[0] == '/opt/homebrew/opt/ldid/bin/ldid' for c in self.calls))
 
 
+class DpkgWrapper(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve() / 'opt/homebrew'
+        self.keg = self.base / 'Cellar/dpkg/1.23.12'
+        self.wrapper = self.keg / 'bin/dpkg-deb'
+        self.target = self.keg / 'libexec/bin/dpkg-deb'
+        self.perl = self.keg / 'libexec/lib/perl5'
+        self.wrapper.parent.mkdir(parents=True)
+        self.target.parent.mkdir(parents=True)
+        self.perl.mkdir(parents=True)
+        self.target.write_bytes(b'fixture Mach-O placeholder, not executed')
+        (self.base / 'opt').mkdir()
+        (self.base / 'opt/dpkg').symlink_to(self.keg, target_is_directory=True)
+        self.entry = self.base / 'opt/dpkg/bin/dpkg-deb'
+        self.write_wrapper()
+        self.calls = []
+        self.target_arch = 'Mach-O 64-bit executable arm64'
+        self.runtime = 'dyld[123]: <fixture> /usr/lib/libSystem.B.dylib\n'
+        self.wrapper_status = 0
+        self.enterContext(mock.patch.object(deps, 'PREFIX', self.base))
+        self.enterContext(mock.patch.object(deps.shutil, 'which', return_value=str(self.entry)))
+        self.enterContext(mock.patch.object(deps.subprocess, 'run', side_effect=self.fake))
+
+    def write_wrapper(self, target=None, perl=None, suffix=''):
+        self.wrapper.write_text(f'#!/bin/bash\nPERL5LIB="{perl or self.perl}" exec "{target or self.target}"  "$@"\n' + suffix)
+
+    def fake(self, command, **kwargs):
+        self.calls.append(command)
+        if command[0] == '/usr/bin/file':
+            out = ('Bourne-Again shell script text executable, ASCII text'
+                   if Path(command[-1]).resolve() == self.wrapper else self.target_arch)
+            return subprocess.CompletedProcess(command, 0, out, '')
+        self.assertEqual(['--version'], command[1:])
+        self.assertEqual('1', kwargs['env'].get('DYLD_PRINT_LIBRARIES'))
+        code = self.wrapper_status if command[0] == str(self.entry) else 0
+        return subprocess.CompletedProcess(command, code, 'Debian dpkg-deb version 1.23.12 (arm64)\n', self.runtime)
+
+    def test_official_two_line_wrapper_validates_native_target_and_entry(self):
+        self.assertTrue(deps.usable('dpkg'))
+        self.assertTrue(any(c[0] == str(self.target) for c in self.calls))
+        self.assertTrue(any(c[0] == str(self.entry) for c in self.calls))
+
+    def test_wrapper_extra_commands_or_environment_rejected_before_execute(self):
+        for body in (self.wrapper.read_text() + 'echo unexpected\n',
+                     self.wrapper.read_text().replace('PERL5LIB=', 'EVIL=')):
+            with self.subTest(body=body):
+                self.wrapper.write_text(body)
+                self.calls.clear()
+                with self.assertRaises(deps.SetupError):
+                    deps.usable('dpkg')
+                self.assertFalse(any(c[0] in (str(self.entry), str(self.target)) for c in self.calls))
+
+    def test_wrapper_cross_keg_target_and_perl_path_rejected(self):
+        foreign = self.base / 'Cellar/dpkg/other/libexec'
+        (foreign / 'bin').mkdir(parents=True)
+        (foreign / 'lib/perl5').mkdir(parents=True)
+        (foreign / 'bin/dpkg-deb').write_bytes(b'not executed')
+        for target, perl in ((foreign / 'bin/dpkg-deb', self.perl),
+                             (self.target, foreign / 'lib/perl5')):
+            with self.subTest(target=target, perl=perl):
+                self.write_wrapper(target=target, perl=perl)
+                with self.assertRaises(deps.SetupError):
+                    deps.usable('dpkg')
+
+    def test_wrapper_symlink_escape_rejected(self):
+        outside = self.base / 'outside'
+        outside.write_bytes(b'not executed')
+        self.target.unlink()
+        self.target.symlink_to(outside)
+        with self.assertRaises(deps.SetupError):
+            deps.usable('dpkg')
+
+    def test_wrapper_real_target_intel_rejected(self):
+        self.target_arch = 'Mach-O 64-bit executable x86_64'
+        with self.assertRaises(deps.SetupError):
+            deps.usable('dpkg')
+        self.assertFalse(any(c[0] == str(self.target) for c in self.calls))
+
+    def test_wrapper_real_target_old_runtime_missing_or_unobservable_rejected(self):
+        for runtime in ('dyld[123]: <fixture> /opt/homebrew/opt/openssl@1.1/lib/libcrypto.1.1.dylib\n',
+                        'Library not loaded: missing.dylib', ''):
+            with self.subTest(runtime=runtime):
+                self.runtime = runtime
+                with self.assertRaises(deps.SetupError):
+                    deps.usable('dpkg')
+
+    def test_wrapper_entry_must_itself_execute_successfully(self):
+        self.wrapper_status = 1
+        with self.assertRaisesRegex(deps.SetupError, 'wrapper version check failed'):
+            deps.usable('dpkg')
+
+    def test_wrapper_exception_is_not_a_generic_script_allowance(self):
+        self.assertFalse(deps.usable('ldid'))
+        self.assertFalse(any(c[0] == str(self.target) for c in self.calls))
+
+
 class SDKCache(unittest.TestCase):
     def setUp(self):
         self.temp = self.enterContext(tempfile.TemporaryDirectory())

@@ -69,26 +69,68 @@ def runtime_check(path, result):
     return len(images)
 
 
+def dpkg_wrapper_target(path):
+    try:
+        wrapper = Path(path).resolve(strict=True)
+        relative = wrapper.relative_to(PREFIX / 'Cellar' / 'dpkg')
+        if len(relative.parts) != 3 or relative.parts[1:] != ('bin', 'dpkg-deb'):
+            raise ValueError('entry is not in a dpkg keg/bin')
+        keg = wrapper.parent.parent
+        match = re.fullmatch(r'#!/bin/bash\nPERL5LIB="(/[A-Za-z0-9_./+@-]+)" exec "(/[A-Za-z0-9_./+@-]+)"  "\$@"\n', wrapper.read_text())
+        if not match:
+            raise ValueError('not the official two-line PERL5LIB/exec wrapper')
+        perl, target = map(Path, match.groups())
+        if any(p in ('.', '..') for value in match.groups() for p in value.split('/')):
+            raise ValueError('non-canonical wrapper path')
+        if (perl.resolve(strict=True) != keg / 'libexec/lib/perl5' or
+                target.resolve(strict=True) != keg / 'libexec/bin/dpkg-deb' or
+                not perl.is_dir() or not target.is_file() or
+                old_openssl(perl) or old_openssl(target)):
+            raise ValueError('target/PERL5LIB escapes the same dpkg keg')
+        return target, perl
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise SetupError(f'Untrusted dpkg-deb wrapper {path}: {exc}') from exc
+
+
 def usable(formula):
     command = TOOLS[formula]
     name = command[0]
     path = shutil.which(name)
     if not path:
         return False
-    result = run([path, *command[1:]], check=False,
-                 extra_env={'DYLD_PRINT_LIBRARIES': '1'})
-    loaded = runtime_check(path, result)
-    output = (result.stdout + result.stderr).strip()
+    native = path
+    wrapper_perl = None
     architecture = run(['/usr/bin/file', '-L', '-b', path]).stdout.strip()
     if 'Mach-O' not in architecture or 'arm64' not in architecture:
-        print(f'reject non-native {name}: {path} [{architecture}]', flush=True)
-        return False
+        if formula != 'dpkg' or 'shell script' not in architecture:
+            print(f'reject non-native {name}: {path} [{architecture}]', flush=True)
+            return False
+        target, wrapper_perl = dpkg_wrapper_target(path)
+        native = str(target)
+        architecture = run(['/usr/bin/file', '-L', '-b', native]).stdout.strip()
+        if 'Mach-O' not in architecture or 'arm64' not in architecture:
+            raise SetupError(f'Non-native real dpkg-deb target: {native} [{architecture}]')
+    extra = {'DYLD_PRINT_LIBRARIES': '1'}
+    if wrapper_perl is not None:
+        extra['PERL5LIB'] = str(wrapper_perl)
+    result = run([native, *command[1:]], check=False, extra_env=extra)
+    loaded = runtime_check(native, result)
+    output = (result.stdout + result.stderr).strip()
     # Upstream ldid with no arguments prints usage; -h is a Mach-O operation.
     good = (result.returncode == 0 if name != 'ldid' else
             result.returncode in (0, 1) and 'ldid' in output.lower() and
             ('usage' in output.lower() or '-s' in output.lower()))
+    if wrapper_perl is not None:
+        # A protected /bin/bash may strip DYLD_*; inspect the real Mach-O above,
+        # and separately require that the exact validated business entry works.
+        entry = run([path, *command[1:]], check=False,
+                    extra_env={'DYLD_PRINT_LIBRARIES': '1'})
+        if entry.returncode != 0 or not entry.stdout.strip():
+            raise SetupError(f'Official dpkg-deb wrapper version check failed: {path} '
+                             f'({entry.returncode}): {entry.stderr[-1500:]}')
     if good and output:
-        print(f'reuse {name}: {path} arch=arm64 loaded_images={loaded} [{output.splitlines()[0][:160]}]', flush=True)
+        print(f'reuse {name}: {path} target={native} arch=arm64 '
+              f'loaded_images={loaded} [{output.splitlines()[0][:160]}]', flush=True)
         return True
     return False
 
