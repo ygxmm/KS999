@@ -134,20 +134,18 @@ class HotEntrySourceContracts(unittest.TestCase):
         change = body(SETTINGS, '- (void)settingItemCell:')
         optional = body(SETTINGS, 'static BOOL ks999_addOptionalPublishTimeSettings(')
         self.assertEqual(opening.count('ks999_makeNativeSettingCell('), 5)
-        self.assertEqual(optional.count('ks999_makeNativeSettingCell('), 2)
-        ordered = ('splash', 'bottomBar', 'featuredAdFilter', 'commentInputHidden', 'hotEntryHidden', 'publishTime', 'publishTimeColor')
-        positions = [(opening if row not in ('publishTime', 'publishTimeColor') else opening + optional).index('KSSettingItem *' + row + 'Item =') for row in ordered]
+        self.assertEqual(optional.count('ks999_makeNativeSettingCell('), 1)
+        ordered = ('splash', 'bottomBar', 'featuredAdFilter', 'commentInputHidden', 'hotEntryHidden')
+        positions = [opening.index('KSSettingItem *' + row + 'Item =') for row in ordered]
         self.assertEqual(positions, sorted(positions))
         self.assertIn('ks999_makeNativeSetting(@"隐藏底部入口横条", KS999HotEntryHiddenKey, YES)', opening)
         self.assertIn('hotEntryHiddenCell.rightSwitch.accessibilityHint = @"隐藏此底部入口位的热点、相关搜索等横条，由原生自动重排作者、文案及右侧操作。";', opening)
         self.assertNotIn('隐藏热点横条', opening)
         self.assertIn('hotEntryHiddenItem.lastInCard = !hasPublishTimeSettings;', opening)
         self.assertIn('hotEntryHiddenItem.cardShowsSeparator = hasPublishTimeSettings;', opening)
-        self.assertIn('publishTimeItem.lastInCard = NO;', optional)
-        self.assertIn('publishTimeItem.cardShowsSeparator = YES;', optional)
-        self.assertIn('publishTimeColorItem.firstInCard = NO;', optional)
-        self.assertIn('publishTimeColorItem.lastInCard = YES;', optional)
-        self.assertIn('publishTimeColorItem.cardShowsSeparator = NO;', optional)
+        self.assertIn('publishTimeItem.lastInCard = YES;', optional)
+        self.assertIn('publishTimeItem.cardShowsSeparator = NO;', optional)
+        self.assertNotIn('publishTimeColor', SETTINGS)
         self.assertIn('commentInputHiddenItem.lastInCard = NO;', opening)
         for token in ('!ks999_validNativeSwitchCell(hotEntryHiddenCell, hotEntryHiddenItem)',
                       '!isfinite(hotEntryHiddenHeight) || hotEntryHiddenHeight <= 0',

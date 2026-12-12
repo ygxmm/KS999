@@ -1,5 +1,6 @@
 #import "KS999SettingsController.h"
 #import "KS999AboutController.h"
+#import "KS999PublishTimeSettingsController.h"
 #import "KS999NativeFactory.h"
 #import "KS999Config.h"
 #import "KS999BottomBar.h"
@@ -75,35 +76,33 @@ static BOOL ks999_publishTimeNativeABI(void) {
 }
 
 // Same native navigation row as About; this control is the sole activation owner.
-@interface KS999PublishTimeColorRow : UIControl
+@interface KS999PublishTimeRow : UIControl
 @property (nonatomic, strong) KSSettingItemCell *nativeCell;
 @property (nonatomic, strong) KSSettingItem *item;
-@property (nonatomic, strong) UIView *swatch;
+@property (nonatomic, copy) BOOL (^activate)(void);
 @end
-@implementation KS999PublishTimeColorRow
+@implementation KS999PublishTimeRow
 - (void)setHighlighted:(BOOL)highlighted {
     [super setHighlighted:highlighted];
     [self.nativeCell setHighlighted:highlighted animated:NO];
 }
+- (void)ks999_handleTap {
+    [self accessibilityActivate];
+}
 - (BOOL)accessibilityActivate {
-    if (!NSThread.isMainThread || !self.enabled || !self.window) return NO;
-    [self sendActionsForControlEvents:UIControlEventTouchUpInside];
-    return YES;
+    return NSThread.isMainThread && self.enabled && self.window && self.activate && self.activate();
 }
 @end
 
 // 设置页的背景覆盖导航区，开关沿用快手的原生控件。
-@interface KS999SettingsController : UIViewController <UIColorPickerViewControllerDelegate>
+@interface KS999SettingsController : UIViewController
 @property (nonatomic, strong) UIScrollView *scrollView;
 @property (nonatomic, strong) KSSettingItemCell *splashCell;
 @property (nonatomic, strong) KSSettingItemCell *bottomBarCell;
 @property (nonatomic, strong) KSSettingItemCell *featuredAdFilterCell;
 @property (nonatomic, strong) KSSettingItemCell *commentInputHiddenCell;
 @property (nonatomic, strong) KSSettingItemCell *hotEntryHiddenCell;
-@property (nonatomic, strong) KSSettingItemCell *publishTimeCell;
-@property (nonatomic, strong) KS999PublishTimeColorRow *publishTimeColorRow;
-@property (nonatomic, strong) UIViewController *publishTimeColorPicker;
-@property (nonatomic) CGFloat publishTimeHeight;
+@property (nonatomic, strong) KS999PublishTimeRow *publishTimeRow;
 @property (nonatomic) CGFloat splashHeight;
 @property (nonatomic) CGFloat bottomBarHeight;
 @property (nonatomic) CGFloat featuredAdFilterHeight;
@@ -114,6 +113,7 @@ static BOOL ks999_publishTimeNativeABI(void) {
 @property (nonatomic) BOOL previousNavigationHidden;
 @property (nonatomic) BOOL navigationTaken;
 - (BOOL)ks999_openAboutSection:(KS999AboutSection)section;
+- (BOOL)ks999_openPublishTimePage:(KS999PublishTimeRow *)sender;
 @end
 
 @implementation KS999SettingsController
@@ -163,13 +163,10 @@ static BOOL ks999_publishTimeNativeABI(void) {
     NSMutableArray<UIView *> *rows = [NSMutableArray arrayWithArray:@[
         heading, self.splashCell, self.bottomBarCell, self.featuredAdFilterCell, self.commentInputHiddenCell, self.hotEntryHiddenCell
     ]];
-    // Optional rows commit together; never put a nil view/constraint in an array.
-    if (self.publishTimeCell && self.publishTimeColorRow && isfinite(self.publishTimeHeight) && self.publishTimeHeight > 0) {
-        self.publishTimeCell.translatesAutoresizingMaskIntoConstraints = NO;
-        self.publishTimeColorRow.translatesAutoresizingMaskIntoConstraints = NO;
-        [rows addObject:self.publishTimeCell];
-        [rows addObject:self.publishTimeColorRow];
-        [self.publishTimeCell.heightAnchor constraintEqualToConstant:self.publishTimeHeight].active = YES;
+    // The optional navigation row never inserts a nil view into the legacy card.
+    if (self.publishTimeRow) {
+        self.publishTimeRow.translatesAutoresizingMaskIntoConstraints = NO;
+        [rows addObject:self.publishTimeRow];
     }
     UIStackView *group = [[UIStackView alloc] initWithArrangedSubviews:rows];
     group.axis = UILayoutConstraintAxisVertical;
@@ -208,74 +205,14 @@ static BOOL ks999_publishTimeNativeABI(void) {
         [self.commentInputHiddenCell.heightAnchor constraintEqualToConstant:self.commentInputHiddenHeight],
         [self.hotEntryHiddenCell.heightAnchor constraintEqualToConstant:self.hotEntryHiddenHeight]
     ]];
-    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ks999_publishTimePreferencesChanged:)
-        name:KS999PublishTimePreferencesDidChangeNotification object:nil];
-    [self ks999_refreshPublishTimeSettings];
     [self ks999_applyPageAppearance];
 }
-- (void)dealloc {
-    [NSNotificationCenter.defaultCenter removeObserver:self name:KS999PublishTimePreferencesDidChangeNotification object:nil];
-}
-- (void)ks999_publishTimePreferencesChanged:(NSNotification *)notification {
-    if (!NSThread.isMainThread || ![notification.name isEqualToString:KS999PublishTimePreferencesDidChangeNotification]) return;
-    [self ks999_refreshPublishTimeSettings];
-}
-- (void)ks999_refreshPublishTimeSettings {
-    if (!NSThread.isMainThread || !self.publishTimeCell || !self.publishTimeColorRow) return;
-    KSSettingItem *item = self.publishTimeCell.baseSettingItem;
-    if (ks999_validNativeSwitchCell(self.publishTimeCell, item) &&
-        [item.settingKey isEqualToString:KS999PublishTimeEnabledKey]) {
-        item.currentValue = @(ks999_isPublishTimeEnabled());
-        [self.publishTimeCell.rightSwitch setOn:ks999_isPublishTimeEnabled() animated:NO];
-    }
-    KS999PublishTimeColorRow *row = self.publishTimeColorRow;
-    if (!row || row.nativeCell.baseSettingItem != row.item ||
-        ![row.item.settingKey isEqualToString:KS999PublishTimeColorKey] || row.swatch.superview != row) return;
-    UIColor *color = ks999_publishTimeColor();
-    CGFloat r = 0, g = 0, b = 0, a = 0;
-    if (![color getRed:&r green:&g blue:&b alpha:&a]) return;
-    NSString *hex = [NSString stringWithFormat:@"#%02X%02X%02X%02X", (unsigned int)lround(r * 255),
-        (unsigned int)lround(g * 255), (unsigned int)lround(b * 255), (unsigned int)lround(a * 255)];
-    row.swatch.backgroundColor = color;
-    row.accessibilityValue = hex;
-}
-- (void)ks999_openPublishTimeColor:(KS999PublishTimeColorRow *)sender {
-    UINavigationController *navigation = self.navigationController;
-    if (!NSThread.isMainThread || sender != self.publishTimeColorRow || !sender.enabled ||
-        !self.viewIfLoaded.window || !sender.window || sender.nativeCell.baseSettingItem != sender.item ||
-        ![sender.item.settingKey isEqualToString:KS999PublishTimeColorKey] ||
-        navigation.topViewController != self || navigation.transitionCoordinator || self.transitionCoordinator ||
-        self.presentedViewController || self.publishTimeColorPicker || self.isBeingDismissed ||
-        self.isMovingFromParentViewController) return;
-    if (@available(iOS 14.0, *)) {
-        UIColorPickerViewController *picker = [UIColorPickerViewController new];
-        picker.supportsAlpha = YES;
-        picker.selectedColor = ks999_publishTimeColor();
-        picker.delegate = self;
-        self.publishTimeColorPicker = picker;
-        [self presentViewController:picker animated:YES completion:nil];
-    }
-}
-- (BOOL)ks999_ownsPublishTimePicker:(UIColorPickerViewController *)picker API_AVAILABLE(ios(14.0)) {
-    return NSThread.isMainThread && picker == self.publishTimeColorPicker && picker.delegate == self &&
-        self.presentedViewController == picker && picker.presentingViewController == self &&
-        self.navigationController.topViewController == self && !self.isBeingDismissed &&
-        !self.isMovingFromParentViewController;
-}
-- (void)colorPickerViewControllerDidSelectColor:(UIColorPickerViewController *)picker API_AVAILABLE(ios(14.0)) {
-    if (![self ks999_ownsPublishTimePicker:picker]) return;
-    ks999_setPublishTimeColor(picker.selectedColor);
-    [self ks999_refreshPublishTimeSettings];
-}
-- (void)colorPickerViewControllerDidFinish:(UIColorPickerViewController *)picker API_AVAILABLE(ios(14.0)) {
-    if (!NSThread.isMainThread || picker != self.publishTimeColorPicker || picker.delegate != self) return;
-    if ([self ks999_ownsPublishTimePicker:picker]) {
-        ks999_setPublishTimeColor(picker.selectedColor);
-        [self ks999_refreshPublishTimeSettings];
-    }
-    picker.delegate = nil;
-    self.publishTimeColorPicker = nil;
-    if (self.presentedViewController == picker) [picker dismissViewControllerAnimated:YES completion:nil];
+- (BOOL)ks999_openPublishTimePage:(KS999PublishTimeRow *)sender {
+    if (!NSThread.isMainThread || sender != self.publishTimeRow || !sender.enabled ||
+        !sender.window || sender.window != self.viewIfLoaded.window ||
+        sender.nativeCell.baseSettingItem != sender.item ||
+        ![sender.item.settingKey isEqualToString:@"com.ygxmm.ks999.publish-time-settings"]) return NO;
+    return ks999_openPublishTimeSettings(self, self.nativeBackground, self.previousNavigationHidden);
 }
 - (BOOL)ks999_openAboutSection:(KS999AboutSection)section {
     UINavigationController *navigation = self.navigationController;
@@ -318,12 +255,10 @@ static BOOL ks999_publishTimeNativeABI(void) {
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
     if (!self.navigationTaken || self.navigationController != self.managedNavigation) return;
-    // A full-screen UIKit color picker is still owned by this settings page.
-    if (self.publishTimeColorPicker && self.presentedViewController == self.publishTimeColorPicker &&
-        self.navigationController.topViewController == self && !self.isMovingFromParentViewController) return;
     UINavigationController *navigation = self.managedNavigation;
     // 关于详情仍属于插件设置栈，暂不归还进入插件前的导航栏显隐状态。
-    if ([navigation.topViewController isKindOfClass:KS999AboutController.class] &&
+    if (([navigation.topViewController isKindOfClass:KS999AboutController.class] ||
+         [navigation.topViewController isKindOfClass:KS999PublishTimeSettingsController.class]) &&
         [navigation.viewControllers containsObject:self]) return;
     BOOL previousHidden = self.previousNavigationHidden;
     id<UIViewControllerTransitionCoordinator> transition = self.transitionCoordinator;
@@ -350,7 +285,7 @@ static BOOL ks999_publishTimeNativeABI(void) {
         ![sender isKindOfClass:UISwitch.class]) return;
     if (cell != self.splashCell && cell != self.bottomBarCell &&
         cell != self.featuredAdFilterCell && cell != self.commentInputHiddenCell &&
-        cell != self.hotEntryHiddenCell && cell != self.publishTimeCell) return;
+        cell != self.hotEntryHiddenCell) return;
     KSSettingItem *item = cell.baseSettingItem;
     if (!ks999_validNativeSwitchCell(cell, item) || sender != cell.rightSwitch ||
         ![item.settingKey isKindOfClass:NSString.class]) return;
@@ -375,92 +310,51 @@ static BOOL ks999_publishTimeNativeABI(void) {
         item.currentValue = @(sender.isOn);
         ks999_setHotEntryHiddenEnabled(sender.isOn);
         ks999_refreshHotEntryGroups();
-    } else if (cell == self.publishTimeCell && sender == self.publishTimeCell.rightSwitch &&
-               [item.settingKey isEqualToString:KS999PublishTimeEnabledKey]) {
-        item.currentValue = @(sender.isOn);
-        ks999_setPublishTimeEnabled(sender.isOn);
     }
 }
 @end
 
 static BOOL ks999_addOptionalPublishTimeSettings(KS999SettingsController *page) {
-    // Failure here only omits the new pair, never the legacy five settings.
+    // ABI/factory failure only omits the navigation row, never the legacy five.
     if (!NSThread.isMainThread || !ks999_publishTimeNativeABI()) return NO;
     Class itemClass = NSClassFromString(@"KSSettingItem");
-    KSSettingItem *publishTimeItem = ks999_makeNativeSetting(@"显示具体发布时间", KS999PublishTimeEnabledKey, YES);
+    KSSettingItem *publishTimeItem = ks999_makeNativeSetting(@"发布时间", @"com.ygxmm.ks999.publish-time-settings", NO);
     if (![publishTimeItem isKindOfClass:itemClass]) return NO;
+    publishTimeItem.settingItemType = 2;
     publishTimeItem.image = ks999_systemIcon(@"clock");
-    publishTimeItem.currentValue = @(ks999_isPublishTimeEnabled());
+    publishTimeItem.indicatorImage = ks999_systemIcon(@"chevron.forward");
     publishTimeItem.firstInCard = NO;
-    publishTimeItem.lastInCard = NO;
-    publishTimeItem.cardShowsSeparator = YES;
-
-    KSSettingItem *publishTimeColorItem = ks999_makeNativeSetting(@"时间颜色", KS999PublishTimeColorKey, NO);
-    if (![publishTimeColorItem isKindOfClass:itemClass]) return NO;
-    publishTimeColorItem.settingItemType = 2; // Same native navigation ABI as About.
-    publishTimeColorItem.image = ks999_systemIcon(@"paintpalette");
-    publishTimeColorItem.indicatorImage = ks999_systemIcon(@"chevron.forward");
-    publishTimeColorItem.firstInCard = NO;
-    publishTimeColorItem.lastInCard = YES;
-    publishTimeColorItem.cardShowsSeparator = NO;
-
+    publishTimeItem.lastInCard = YES;
+    publishTimeItem.cardShowsSeparator = NO;
     KSSettingItemCell *publishTimeCell = ks999_makeNativeSettingCell(publishTimeItem, nil);
-    KSSettingItemCell *publishTimeColorCell = ks999_makeNativeSettingCell(publishTimeColorItem, nil);
-    if (!ks999_validNativeSwitchCell(publishTimeCell, publishTimeItem) ||
-        ![publishTimeColorCell isKindOfClass:NSClassFromString(@"KSSettingItemCell")] ||
-        publishTimeColorCell.baseSettingItem != publishTimeColorItem) return NO;
+    if (![publishTimeCell isKindOfClass:NSClassFromString(@"KSSettingItemCell")] ||
+        publishTimeCell.baseSettingItem != publishTimeItem) return NO;
     CGFloat publishTimeHeight = [publishTimeCell.class cellHeightWithItem:publishTimeItem];
-    CGFloat publishTimeColorHeight = [publishTimeColorCell.class cellHeightWithItem:publishTimeColorItem];
-    if (!isfinite(publishTimeHeight) || publishTimeHeight <= 0 ||
-        !isfinite(publishTimeColorHeight) || publishTimeColorHeight <= 0) return NO;
-    KS999PublishTimeColorRow *colorRow = [KS999PublishTimeColorRow new];
-    colorRow.nativeCell = publishTimeColorCell;
-    colorRow.item = publishTimeColorItem;
-    colorRow.isAccessibilityElement = YES;
-    colorRow.accessibilityLabel = publishTimeColorItem.title;
-    colorRow.accessibilityTraits = UIAccessibilityTraitButton;
-    colorRow.accessibilityIdentifier = @"com.ygxmm.ks999.publish-time-color-row";
-    if (@available(iOS 14.0, *)) {
-        colorRow.accessibilityHint = @"选择时间文字颜色与透明度。";
-    } else {
-        colorRow.enabled = NO;
-        colorRow.accessibilityHint = @"颜色选择需要 iOS 14 或更高版本。";
-        colorRow.accessibilityTraits |= UIAccessibilityTraitNotEnabled;
-    }
-    publishTimeColorCell.userInteractionEnabled = NO;
-    publishTimeColorCell.accessibilityElementsHidden = YES;
-    publishTimeColorCell.translatesAutoresizingMaskIntoConstraints = NO;
-    [colorRow addSubview:publishTimeColorCell];
-    UIView *swatch = [UIView new];
-    swatch.translatesAutoresizingMaskIntoConstraints = NO;
-    swatch.userInteractionEnabled = NO;
-    swatch.isAccessibilityElement = NO;
-    swatch.layer.cornerRadius = 4;
-    swatch.layer.borderWidth = 1;
-    swatch.layer.borderColor = UIColor.secondaryLabelColor.CGColor;
-    colorRow.swatch = swatch;
-    [colorRow addSubview:swatch];
+    if (!isfinite(publishTimeHeight) || publishTimeHeight <= 0) return NO;
+    KS999PublishTimeRow *row = [KS999PublishTimeRow new];
+    row.nativeCell = publishTimeCell;
+    row.item = publishTimeItem;
+    row.isAccessibilityElement = YES;
+    row.accessibilityLabel = publishTimeItem.title;
+    row.accessibilityTraits = UIAccessibilityTraitButton;
+    row.accessibilityIdentifier = @"com.ygxmm.ks999.publish-time-settings";
+    row.accessibilityHint = @"打开发布时间开关与颜色代码设置。";
+    __weak KS999SettingsController *weakPage = page;
+    __weak KS999PublishTimeRow *weakRow = row;
+    row.activate = ^BOOL { return [weakPage ks999_openPublishTimePage:weakRow]; };
+    [row addTarget:row action:@selector(ks999_handleTap) forControlEvents:UIControlEventTouchUpInside];
+    publishTimeCell.userInteractionEnabled = NO;
+    publishTimeCell.accessibilityElementsHidden = YES;
+    publishTimeCell.translatesAutoresizingMaskIntoConstraints = NO;
+    [row addSubview:publishTimeCell];
     [NSLayoutConstraint activateConstraints:@[
-        [colorRow.heightAnchor constraintEqualToConstant:publishTimeColorHeight],
-        [publishTimeColorCell.topAnchor constraintEqualToAnchor:colorRow.topAnchor],
-        [publishTimeColorCell.bottomAnchor constraintEqualToAnchor:colorRow.bottomAnchor],
-        [publishTimeColorCell.leadingAnchor constraintEqualToAnchor:colorRow.leadingAnchor],
-        [publishTimeColorCell.trailingAnchor constraintEqualToAnchor:colorRow.trailingAnchor],
-        [swatch.widthAnchor constraintEqualToConstant:22],
-        [swatch.heightAnchor constraintEqualToConstant:22],
-        [swatch.centerYAnchor constraintEqualToAnchor:colorRow.centerYAnchor],
-        [swatch.trailingAnchor constraintEqualToAnchor:colorRow.trailingAnchor constant:-42]
+        [row.heightAnchor constraintEqualToConstant:publishTimeHeight],
+        [publishTimeCell.topAnchor constraintEqualToAnchor:row.topAnchor],
+        [publishTimeCell.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
+        [publishTimeCell.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+        [publishTimeCell.trailingAnchor constraintEqualToAnchor:row.trailingAnchor]
     ]];
-
-    page.publishTimeCell = publishTimeCell;
-    page.publishTimeHeight = publishTimeHeight;
-    page.publishTimeColorRow = colorRow;
-    [colorRow addTarget:page action:@selector(ks999_openPublishTimeColor:) forControlEvents:UIControlEventTouchUpInside];
-    publishTimeCell.delegate = page;
-    publishTimeCell.accessibilityIdentifier = @"com.ygxmm.ks999.publish-time-row";
-    publishTimeCell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.publish-time-switch";
-    publishTimeCell.rightSwitch.accessibilityLabel = publishTimeItem.title;
-    publishTimeCell.rightSwitch.accessibilityHint = @"在文案下显示年月日与具体时分，独立于其他开关。";
+    page.publishTimeRow = row;
     return YES;
 }
 

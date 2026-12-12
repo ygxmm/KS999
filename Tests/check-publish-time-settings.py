@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 H = (ROOT / 'Sources/KS999Config.h').read_text()
 C = (ROOT / 'Sources/KS999Config.m').read_text()
 S = (ROOT / 'Sources/KS999SettingsController.m').read_text()
+PAGE = (ROOT / 'Sources/KS999PublishTimeSettingsController.m').read_text()
 
 
 def body(source, signature):
@@ -39,9 +40,9 @@ class ProductionSourceContracts(unittest.TestCase):
     def test_no_default_write_and_synchronized_reads(self):
         load = body(C, 'static void ks999_loadPublishTimePreferencesLocked(')
         self.assertIn('boolForKey:KS999PublishTimeEnabledKey', load)
-        self.assertIn('[UIColor colorWithWhite:1 alpha:.85]', load)
+        self.assertIn('"#FFFFFFD9", 9, &parsed', load)
         self.assertNotRegex(load, r'setBool:|setObject:|registerDefaults')
-        for sig in ('BOOL ks999_isPublishTimeEnabled(', 'UIColor *ks999_publishTimeColor('):
+        for sig in ('BOOL ks999_isPublishTimeEnabled(', 'UIColor *ks999_publishTimeColor(', 'NSString *ks999_publishTimeColorHex('):
             get = body(C, sig)
             self.assertIn('@synchronized (ks999_publishTimePreferenceLock())', get)
             self.assertIn('ks999_loadPublishTimePreferencesLocked();', get)
@@ -61,23 +62,25 @@ class ProductionSourceContracts(unittest.TestCase):
         self.assertEqual(encode.count('lround('), 4)
 
     def test_strict_hex_decoder_cannot_partial_parse(self):
-        decode = body(C, 'static UIColor *ks999_publishTimeColorFromHex(')
-        for token in ('isKindOfClass:NSString.class', '[value length] != 9', "[value characterAtIndex:0] != '#'",
-                      'index < 9', "c >= '0' && c <= '9'", "c >= 'A' && c <= 'F'",
-                      "c >= 'a' && c <= 'f'", 'else return nil;', 'packed = (packed << 4) | digit;'):
+        decode = body(C, 'static BOOL ks999_parsePublishTimeColor(')
+        for token in ('isKindOfClass:NSString.class', 'NSASCIIStringEncoding allowLossyConversion:NO',
+                      'trimmed.length < 6 || trimmed.length > 9',
+                      'ks999_timeColorCodeParse(ascii.bytes, ascii.length, parsed)'):
             self.assertIn(token, decode)
         self.assertNotIn('NSScanner', decode)
+        self.assertNotRegex(decode, r'setObject:|setBool:')
 
     def test_setters_persist_before_cache_and_main_notification(self):
         for sig, write, cache in (
             ('void ks999_setPublishTimeEnabled(', 'setBool:enabled forKey:KS999PublishTimeEnabledKey', 'ks999_publishTimeEnabledCache = enabled;'),
-            ('void ks999_setPublishTimeColor(', 'setObject:hex forKey:KS999PublishTimeColorKey', 'ks999_publishTimeColorCache = canonicalColor;')):
+            ('static BOOL ks999_commitPublishTimeColor(', 'setObject:hex forKey:KS999PublishTimeColorKey', 'ks999_publishTimeColorCache = canonicalColor;')):
             setter = body(C, sig)
             self.assertIn('@synchronized (ks999_publishTimePreferenceLock())', setter)
             self.assertLess(setter.index(write), setter.index(cache))
             self.assertLess(setter.index(cache), setter.index('ks999_notifyPublishTimePreferencesChanged();'))
-        setter = body(C, 'void ks999_setPublishTimeColor(')
-        self.assertLess(setter.index('if (!hex) return;'), setter.index('setObject:'))
+        legacy = body(C, 'void ks999_setPublishTimeColor(')
+        self.assertLess(legacy.index('if (!hex) return;'), legacy.index('ks999_setPublishTimeColorHex(hex);'))
+        self.assertEqual(C.count('setObject:hex forKey:KS999PublishTimeColorKey'), 1)
         notify = body(C, 'static void ks999_notifyPublishTimePreferencesChanged(')
         self.assertIn('dispatch_async(dispatch_get_main_queue()', notify)
         self.assertIn('postNotificationName:KS999PublishTimePreferencesDidChangeNotification', notify)
@@ -93,19 +96,12 @@ class ProductionSourceContracts(unittest.TestCase):
         legacy = ('splash', 'bottomBar', 'featuredAdFilter', 'commentInputHidden', 'hotEntryHidden')
         positions = [opening.index('KSSettingItem *' + name + 'Item =') for name in legacy]
         self.assertEqual(positions, sorted(positions))
-        self.assertLess(optional.index('KSSettingItem *publishTimeItem ='), optional.index('KSSettingItem *publishTimeColorItem ='))
         self.assertEqual(opening.count('ks999_makeNativeSettingCell('), 5)
-        self.assertEqual(optional.count('ks999_makeNativeSettingCell('), 2)
-        self.assertIn('ks999_makeNativeSetting(@"显示具体发布时间", KS999PublishTimeEnabledKey, YES)', optional)
-        self.assertIn('ks999_makeNativeSetting(@"时间颜色", KS999PublishTimeColorKey, NO)', optional)
-        self.assertIn('publishTimeColorItem.lastInCard = YES;', optional)
-        self.assertIn('publishTimeColorCell.baseSettingItem != publishTimeColorItem', optional)
-        for name in ('publishTime', 'publishTimeColor'):
-            self.assertIn('!isfinite(' + name + 'Height) || ' + name + 'Height <= 0', optional)
-        change = body(S, '- (void)settingItemCell:')
-        for token in ('!NSThread.isMainThread', 'cell != self.publishTimeCell', 'sender != cell.rightSwitch',
-                      '[item.settingKey isEqualToString:KS999PublishTimeEnabledKey]', 'ks999_setPublishTimeEnabled(sender.isOn);'):
-            self.assertIn(token, change)
+        self.assertEqual(optional.count('ks999_makeNativeSettingCell('), 1)
+        self.assertIn('ks999_makeNativeSetting(@"发布时间", @"com.ygxmm.ks999.publish-time-settings", NO)', optional)
+        self.assertIn('publishTimeItem.lastInCard = YES;', optional)
+        self.assertIn('publishTimeCell.baseSettingItem != publishTimeItem', optional)
+        self.assertNotIn('ks999_setPublishTimeEnabled', S)
 
     def test_optional_failures_do_not_abort_legacy_page(self):
         opening = body(S, 'void ks999_openSettings(')
@@ -115,40 +111,35 @@ class ProductionSourceContracts(unittest.TestCase):
         self.assertIn('hotEntryHiddenItem.lastInCard = !hasPublishTimeSettings;', opening)
         self.assertIn('hotEntryHiddenItem.cardShowsSeparator = hasPublishTimeSettings;', opening)
         self.assertIn('[navigation pushViewController:page animated:YES];', opening)
-        self.assertLess(optional.index('!ks999_publishTimeNativeABI()'), optional.index('ks999_makeNativeSetting('))
-        for row in ('publishTime', 'publishTimeColor'):
-            self.assertIn(f'if (![{row}Item isKindOfClass:itemClass]) return NO;', optional)
-            self.assertLess(optional.index(f'if (![{row}Item isKindOfClass:itemClass]) return NO;'),
-                            optional.index(f'{row}Item.image ='))
-        self.assertIn('!ks999_validNativeSwitchCell(publishTimeCell, publishTimeItem)', optional)
-        self.assertLess(optional.index('publishTimeColorCell.baseSettingItem != publishTimeColorItem'),
-                        optional.index('CGFloat publishTimeHeight'))
-        # Both item failures, switch/color identity failures and heights bail out
-        # before publishing either optional view into the already valid page.
-        commit = optional.index('page.publishTimeCell = publishTimeCell;')
-        self.assertEqual(optional.count('return NO;'), 5)
+        commit = optional.index('page.publishTimeRow = row;')
         self.assertLess(optional.rindex('return NO;'), commit)
-        self.assertLess(commit, optional.index('return YES;'))
+        self.assertLess(optional.index('publishTimeCell.baseSettingItem != publishTimeItem'), optional.index('CGFloat publishTimeHeight'))
+        self.assertIn('!isfinite(publishTimeHeight) || publishTimeHeight <= 0', optional)
         view = body(S, '- (void)viewDidLoad')
-        layout = body(view, 'if (self.publishTimeCell && self.publishTimeColorRow')
-        for token in ('isfinite(self.publishTimeHeight)', 'self.publishTimeHeight > 0'):
-            self.assertIn(token, view[:view.index('[rows addObject:self.publishTimeCell]')])
-        self.assertIn('[rows addObject:self.publishTimeCell];', layout)
-        self.assertIn('[rows addObject:self.publishTimeColorRow];', layout)
-        self.assertIn('[self.publishTimeCell.heightAnchor constraintEqualToConstant:self.publishTimeHeight].active = YES;', layout)
-        self.assertNotRegex(view, r'@\[[^\]]*self\.publishTime(?:Cell|ColorRow)')
+        self.assertIn('[rows addObject:self.publishTimeRow];', body(view, 'if (self.publishTimeRow)'))
+        self.assertNotRegex(view, r'@\[[^\]]*self\.publishTime')
 
-    def test_owned_picker_alpha_guard_and_swatch(self):
-        opening = body(S, '- (void)ks999_openPublishTimeColor:')
-        for token in ('!NSThread.isMainThread', 'sender != self.publishTimeColorRow', 'sender.nativeCell.baseSettingItem != sender.item',
-                      'navigation.topViewController != self', 'navigation.transitionCoordinator', 'self.presentedViewController',
-                      '@available(iOS 14.0, *)', 'picker.supportsAlpha = YES;', 'picker.delegate = self;'):
-            self.assertIn(token, opening)
-        select = body(S, '- (void)colorPickerViewControllerDidSelectColor:')
-        self.assertLess(select.index('ks999_ownsPublishTimePicker:'), select.index('ks999_setPublishTimeColor('))
-        refresh = body(S, '- (void)ks999_refreshPublishTimeSettings')
-        for token in ('!NSThread.isMainThread', 'row.swatch.backgroundColor = color;', 'row.accessibilityValue = hex;'):
-            self.assertIn(token, refresh)
+    def test_independent_page_replaces_picker_and_has_guarded_save(self):
+        self.assertNotIn('UIColorPicker', S + PAGE)
+        self.assertNotIn('presentViewController:', S + PAGE)
+        self.assertNotIn('[UIWindow new]', S + PAGE)
+        self.assertIn('UIKeyboardTypeASCIICapable', PAGE)
+        self.assertIn('@"#RRGGBB 或 #RRGGBBAA"', PAGE)
+        save = body(PAGE, '- (void)ks999_saveCode:')
+        self.assertLess(save.index('ks999_isCurrentPage'), save.index('ks999_setPublishTimeColorHex(draft)'))
+        self.assertLess(save.index('ks999_publishTimeColorForHex(draft)'), save.index('ks999_setPublishTimeColorHex(draft)'))
+        self.assertLess(save.index('ks999_setPublishTimeColorHex(draft)'), save.index('ks999_refreshCommittedColor'))
+        self.assertIn('self.codeField.text = self.committedHex;', save)
+        refresh = body(PAGE, '- (void)ks999_refreshCommittedColor')
+        self.assertIn('if (!self.draftDirty && !self.codeField.isFirstResponder)', refresh)
+        self.assertIn('self.preview.textColor = color;', refresh)
+        self.assertIn('self.swatch.backgroundColor = color;', refresh)
+        opened = body(PAGE, 'BOOL ks999_openPublishTimeSettings(')
+        for token in ('navigation.topViewController != owner', '!owner.viewIfLoaded.window',
+                      'navigation.transitionCoordinator', 'owner.presentedViewController',
+                      '[navigation pushViewController:page animated:YES];'):
+            self.assertIn(token, opened)
+
 
 
 # Independent specification model: no Objective-C execution is claimed.
@@ -161,22 +152,27 @@ def model_hex(components):
 
 
 def model_decode(value):
-    if not isinstance(value, str) or not re.fullmatch(r'#[0-9a-fA-F]{8}', value):
+    if not isinstance(value, str):
         return None
-    return tuple(int(value[i:i + 2], 16) / 255 for i in (1, 3, 5, 7))
+    value = value.strip()
+    value = value[1:] if value.startswith('#') else value
+    if not re.fullmatch(r'[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?', value):
+        return None
+    value += 'FF' if len(value) == 6 else ''
+    return tuple(int(value[i:i + 2], 16) / 255 for i in (0, 2, 4, 6))
 
 
 class IndependentPureModel(unittest.TestCase):
     def test_optional_failure_matrix_preserves_legacy_order_and_tail(self):
         # Specification-only model; not native factory execution.
         legacy = ('splash', 'bottomBar', 'featuredAdFilter', 'commentInputHidden', 'hotEntryHidden')
-        for mask in range(128):
+        for mask in range(16):
             # ABI, both items, switch/color identity and both positive heights.
-            available = all(mask & (1 << bit) for bit in range(7))
-            rows = legacy + (('publishTime', 'publishTimeColor') if available else ())
+            available = all(mask & (1 << bit) for bit in range(4))
+            rows = legacy + (('publishTime',) if available else ())
             self.assertEqual(rows[:5], legacy)
-            self.assertEqual(len(rows), 7 if mask == 127 else 5)
-            self.assertEqual(rows[-1], 'publishTimeColor' if available else 'hotEntryHidden')
+            self.assertEqual(len(rows), 6 if mask == 15 else 5)
+            self.assertEqual(rows[-1], 'publishTime' if available else 'hotEntryHidden')
             self.assertEqual(not available, rows[-1] == 'hotEntryHidden')
 
     def test_invalid_colors_never_replace_valid(self):
@@ -189,9 +185,10 @@ class IndependentPureModel(unittest.TestCase):
             self.assertEqual(persisted, saved)
 
     def test_strict_malformed_strings(self):
-        for bad in (None, 123, '#123456', '#123456789', '12345678', '#12GG5678', '#1234567 ', '#12345678\n', ' #12345678'):
+        for bad in (None, 123, '#12345', '#123456789', '0x123456', '#12GG5678', '#1234567 ', '#12345678tail', '12 3456'):
             self.assertIsNone(model_decode(bad), repr(bad))
         self.assertEqual(model_decode('#aAbB00fF'), (170/255, 187/255, 0, 1))
+        self.assertEqual(model_decode('  aabb00\n'), (170/255, 187/255, 0, 1))
 
     def test_alpha_roundtrip_all_byte_values_and_default(self):
         self.assertEqual(model_hex((1, 1, 1, .85)), '#FFFFFFD9')
