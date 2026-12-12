@@ -46,11 +46,16 @@ class Dependencies(unittest.TestCase):
         self.system = 'Darwin'
         self.arch = 'arm64'
         self.prefix = '/opt/homebrew'
+        self.runtime = 'dyld[123]: <fixture> /usr/lib/libSystem.B.dylib\n'
+        self.tool_arch = 'Mach-O 64-bit executable arm64'
         def which(name):
             if name == 'brew':
                 return '/opt/homebrew/bin/brew'
             root = {'dpkg-deb': 'dpkg'}.get(name, name)
-            return f'/opt/homebrew/bin/{name}' if root in self.present else None
+            isolated = f'/opt/homebrew/opt/{root}/bin'
+            if root in self.present:
+                return f'{isolated}/{name}' if isolated in deps.ENV.get('PATH', '').split(':') else f'/opt/homebrew/bin/{name}'
+            return None
         self.enterContext(mock.patch.object(deps.shutil, 'which', side_effect=which))
         self.enterContext(mock.patch.object(deps.subprocess, 'run', side_effect=self.fake))
         self.enterContext(mock.patch.dict(deps.ENV, {'PATH': '/opt/homebrew/bin'}, clear=True))
@@ -65,10 +70,10 @@ class Dependencies(unittest.TestCase):
         elif command[0] == 'sw_vers':
             out = '15.7'
         elif command[0] == '/usr/bin/file':
-            out = 'Mach-O 64-bit executable arm64'
+            out = self.tool_arch
         elif command[0].endswith('/brew'):
-            if args == ['--prefix']:
-                out = self.prefix
+            if args[:1] == ['--prefix']:
+                out = self.prefix if len(args) == 1 else self.prefix + '/opt/' + args[-1]
             elif args == ['--cellar']:
                 out = self.prefix + '/Cellar'
             elif args == ['--version']:
@@ -86,10 +91,22 @@ class Dependencies(unittest.TestCase):
                 raise AssertionError(command)
         else:
             out = 'Usage: ldid -S' if command[0].endswith('/ldid') else 'tool version 1'
+            self.assertEqual('1', kwargs['env'].get('DYLD_PRINT_LIBRARIES'))
+            err = self.runtime
         return subprocess.CompletedProcess(command, code, out, err)
 
     def installs(self):
         return [c for c in self.calls if c[1:2] == ['install']]
+
+    def test_unrelated_old_openssl_does_not_block_usable_tools(self):
+        with tempfile.TemporaryDirectory() as temp:
+            old = Path(temp) / 'openssl'
+            old.symlink_to('/opt/homebrew/opt/openssl@1.1/bin/openssl')
+            with mock.patch.dict(deps.ENV, {'PATH': temp}):
+                deps.main()
+            self.assertEqual('/opt/homebrew/opt/openssl@1.1/bin/openssl', os.readlink(old))
+            self.assertEqual([], self.installs())
+            self.assertFalse(any(c[1:2] in (['link'], ['unlink']) for c in self.calls))
 
     def test_reuse_self_checked_tools_without_install_or_metadata(self):
         deps.main()
@@ -181,14 +198,43 @@ class Dependencies(unittest.TestCase):
                     deps.plan('/opt/homebrew/bin/brew', ['ldid'])
                 self.info['base'] = formula('base')
 
-    def test_stale_openssl_path_symlink_rejected_without_delete(self):
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'openssl'
-            path.symlink_to('/usr/local/opt/openssl@1.1/bin/openssl')
-            with mock.patch.dict(deps.ENV, {'PATH': temp}):
+    def test_cross_arch_actual_tool_rejected(self):
+        self.tool_arch = 'Mach-O 64-bit executable x86_64'
+        self.assertFalse(deps.usable('ldid'))
+
+    def test_formula_prefix_outside_native_root_rejected(self):
+        self.prefix = '/usr/local'
+        with self.assertRaises(deps.SetupError):
+            deps.formula_bin('/opt/homebrew/bin/brew', 'ldid')
+
+    def test_actual_old_runtime_missing_library_or_unobservable_load_fails(self):
+        for runtime in ('dyld[123]: <fixture> /opt/homebrew/opt/openssl@1.1/lib/libcrypto.1.1.dylib\n',
+                        'Library not loaded: missing.dylib', ''):
+            with self.subTest(runtime=runtime):
+                self.runtime = runtime
                 with self.assertRaises(deps.SetupError):
-                    deps.stale_openssl('/opt/homebrew/bin/brew')
-            self.assertTrue(path.is_symlink())
+                    deps.main()
+                self.assertEqual([], self.installs())
+
+    def test_missing_tools_skip_link_isolated_path_and_old_link_untouched(self):
+        self.present.remove('ldid')
+        self.info['crypto']['dependencies'].append('openssl@3')
+        self.info['openssl@3'] = formula('openssl@3')
+        with tempfile.TemporaryDirectory() as temp:
+            old = Path(temp) / 'openssl'
+            old.symlink_to('/opt/homebrew/opt/openssl@1.1/bin/openssl')
+            github_path = Path(temp) / 'github-path'
+            with mock.patch.dict(deps.ENV, {'PATH': temp}), mock.patch.dict(os.environ, {'GITHUB_PATH': str(github_path)}):
+                deps.main()
+                effective = deps.ENV['PATH'].split(':')
+            expected = ['/opt/homebrew/opt/openssl@3/bin', '/opt/homebrew/opt/ldid/bin']
+            self.assertEqual(expected, effective[:2])
+            propagated = list(reversed(github_path.read_text().splitlines()))
+            self.assertEqual(expected, propagated[:2])
+            self.assertEqual('/opt/homebrew/opt/openssl@1.1/bin/openssl', os.readlink(old))
+            self.assertTrue(all('--skip-link' in c for c in self.installs()))
+            self.assertFalse(any(c[1:2] in (['link'], ['unlink']) for c in self.calls))
+            self.assertTrue(any(c[0] == '/opt/homebrew/opt/ldid/bin/ldid' for c in self.calls))
 
 
 class SDKCache(unittest.TestCase):

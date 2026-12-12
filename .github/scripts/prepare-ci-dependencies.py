@@ -20,9 +20,9 @@ class SetupError(RuntimeError):
     pass
 
 
-def run(args, *, check=True):
+def run(args, *, check=True, extra_env=None):
     result = subprocess.run([str(x) for x in args], text=True, capture_output=True,
-                            env=ENV, timeout=90)
+                            env=dict(ENV, **(extra_env or {})), timeout=90)
     if check and result.returncode:
         raise SetupError(f'{args!r} failed ({result.returncode}): {result.stderr[-2000:]}')
     return result
@@ -51,19 +51,22 @@ def host():
     return brew
 
 
-def stale_openssl(brew):
-    if run([brew, 'list', '--versions', 'openssl@1.1'], check=False).returncode == 0:
-        run([brew, 'unlink', 'openssl@1.1'])
-    # Include dangling links and every PATH entry, not only `which openssl`.
-    dirs = {PREFIX / 'bin', PREFIX / 'sbin'}
-    dirs.update(Path(p) for p in ENV.get('PATH', '').split(os.pathsep) if p)
-    for directory in dirs:
-        for name in ('openssl', 'c_rehash'):
-            path = directory / name
-            if path.is_symlink():
-                target = str(path.resolve())
-                if 'openssl@1.1' in target or 'openssl@1.1' in os.readlink(path):
-                    raise SetupError(f'Stale OpenSSL 1.1 link after unlink: {path} -> {target}')
+def old_openssl(path):
+    value = str(path).lower()
+    return any(token in value for token in ('openssl@1.1', 'libssl.1.1', 'libcrypto.1.1'))
+
+
+def runtime_check(path, result):
+    # Inspect images actually loaded by dyld, not unrelated runner-wide links.
+    images = re.findall(r'^dyld(?:\[\d+\])?:.*?(/[^\r\n]+)$', result.stderr, re.MULTILINE)
+    if not images:
+        raise SetupError(f'Cannot verify runtime images for {path}; DYLD_PRINT_LIBRARIES produced no image list')
+    for image in [path, *images]:
+        if old_openssl(image) or old_openssl(Path(image).resolve()):
+            raise SetupError(f'Actual tool/runtime uses forbidden OpenSSL 1.1: {path} -> {image}')
+    if result.returncode not in (0, 1) or 'Library not loaded:' in result.stderr:
+        raise SetupError(f'Tool/runtime loading failed: {path}: {result.stderr[-1500:]}')
+    return len(images)
 
 
 def usable(formula):
@@ -72,7 +75,9 @@ def usable(formula):
     path = shutil.which(name)
     if not path:
         return False
-    result = run([path, *command[1:]], check=False)
+    result = run([path, *command[1:]], check=False,
+                 extra_env={'DYLD_PRINT_LIBRARIES': '1'})
+    loaded = runtime_check(path, result)
     output = (result.stdout + result.stderr).strip()
     architecture = run(['/usr/bin/file', '-L', '-b', path]).stdout.strip()
     if 'Mach-O' not in architecture or 'arm64' not in architecture:
@@ -83,7 +88,7 @@ def usable(formula):
             result.returncode in (0, 1) and 'ldid' in output.lower() and
             ('usage' in output.lower() or '-s' in output.lower()))
     if good and output:
-        print(f'reuse {name}: {path} arch=arm64 [{output.splitlines()[0][:160]}]', flush=True)
+        print(f'reuse {name}: {path} arch=arm64 loaded_images={loaded} [{output.splitlines()[0][:160]}]', flush=True)
         return True
     return False
 
@@ -184,26 +189,51 @@ def plan(brew, roots):
     return ordered
 
 
+def set_path(directories):
+    directories = list(dict.fromkeys(map(str, directories)))
+    ENV['PATH'] = os.pathsep.join(directories + [ENV.get('PATH', '')])
+    os.environ['PATH'] = ENV['PATH']
+
+
+def formula_bin(brew, name):
+    prefix = Path(run([brew, '--prefix', name]).stdout.strip())
+    try:
+        if not prefix.is_absolute() or old_openssl(prefix):
+            raise ValueError('invalid formula prefix')
+        prefix.resolve().relative_to(PREFIX)
+    except ValueError as exc:
+        raise SetupError(f'Unsafe native formula prefix for {name}: {prefix}') from exc
+    return prefix / 'bin'
+
+
 def main():
     brew = host()
-    ENV['PATH'] = str(PREFIX / 'bin') + os.pathsep + ENV.get('PATH', '')
-    os.environ['PATH'] = ENV['PATH']
-    stale_openssl(brew)
+    # Existing required tools first. Unrelated global openssl links are not inputs.
     missing = [name for name in TOOLS if not usable(name)]
-    # Preflight the ENTIRE runtime closure before any fetch/install; deps are not ignored.
     ordered = plan(brew, missing)
     print('bottle-only plan: ' + ', '.join(ordered), flush=True)
     for name in ordered:
         run([brew, 'fetch', '--force-bottle', '--formula', name])
+    bins = {}
     for name in ordered:
-        print(f'install bottle: {name}', flush=True)
-        run([brew, 'install', '--force-bottle', '--formula', name])
+        print(f'install unlinked bottle: {name}', flush=True)
+        run([brew, 'install', '--force-bottle', '--formula', '--skip-link', name])
+        bins[name] = formula_bin(brew, name)
+        # Make earlier dependencies available without touching prefix/bin links.
+        set_path([bins[name]])
+    priority = (['openssl@3'] if 'openssl@3' in bins else []) + list(TOOLS) + list(reversed(ordered))
+    paths = [bins[name] for name in priority if name in bins]
+    paths += [Path(shutil.which(command[0])).parent for command in TOOLS.values()
+              if shutil.which(command[0])]
+    paths = list(dict.fromkeys(map(str, paths)))
+    set_path(paths)
     for name in TOOLS:
         if not usable(name):
             raise SetupError(f'Tool self-check failed after setup: {name}')
     if os.environ.get('GITHUB_PATH'):
+        # GitHub runner prepends entries in reverse file order; preserve our priority.
         with open(os.environ['GITHUB_PATH'], 'a') as stream:
-            stream.write(str(PREFIX / 'bin') + '\n')
+            stream.write(''.join(path + '\n' for path in reversed(paths)))
 
 
 if __name__ == '__main__':
