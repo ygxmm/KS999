@@ -1,0 +1,353 @@
+#!/usr/bin/env python3
+"""CI-only regression tests: stdlib, fake commands, never install or fetch packages."""
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+
+
+def load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, HERE / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+deps = load('ci_dependencies', 'prepare-ci-dependencies.py')
+sdk = load('ci_sdk', 'prepare-ci-sdk.py')
+
+
+def formula(name, requires=()):
+    return {'name': name, 'full_name': name, 'dependencies': list(requires),
+            'recommended_dependencies': [], 'optional_dependencies': [],
+            'build_dependencies': [], 'uses_from_macos': [], 'uses_from_macos_bounds': [],
+            'requirements': [], 'versions': {'stable': '1.0'}, 'variations': {},
+            'installed': [], 'options': [], 'pour_bottle_only_if': None,
+            'bottle': {'stable': {'files': {'arm64_sequoia': {
+                'cellar': ':any', 'sha256': 'a' * 64, 'url': 'https://example.invalid/bottle'}}}}}
+
+
+class Dependencies(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.present = {'ldid', 'dpkg', 'xz'}
+        self.info = {'ldid': formula('ldid', ['crypto']), 'crypto': formula('crypto', ['base']),
+                     'base': formula('base'), 'dpkg': formula('dpkg'), 'xz': formula('xz')}
+        self.fail = None
+        self.system = 'Darwin'
+        self.arch = 'arm64'
+        self.prefix = '/opt/homebrew'
+        def which(name):
+            if name == 'brew':
+                return '/opt/homebrew/bin/brew'
+            root = {'dpkg-deb': 'dpkg'}.get(name, name)
+            return f'/opt/homebrew/bin/{name}' if root in self.present else None
+        self.enterContext(mock.patch.object(deps.shutil, 'which', side_effect=which))
+        self.enterContext(mock.patch.object(deps.subprocess, 'run', side_effect=self.fake))
+        self.enterContext(mock.patch.dict(deps.ENV, {'PATH': '/opt/homebrew/bin'}, clear=True))
+        self.enterContext(mock.patch.dict(os.environ, {'PATH': '/opt/homebrew/bin'}))
+
+    def fake(self, command, **kwargs):
+        self.calls.append(command)
+        args = command[1:]
+        code, out, err = 0, '', ''
+        if command[0] == 'uname':
+            out = self.system if args == ['-s'] else self.arch
+        elif command[0] == 'sw_vers':
+            out = '15.7'
+        elif command[0] == '/usr/bin/file':
+            out = 'Mach-O 64-bit executable arm64'
+        elif command[0].endswith('/brew'):
+            if args == ['--prefix']:
+                out = self.prefix
+            elif args == ['--cellar']:
+                out = self.prefix + '/Cellar'
+            elif args == ['--version']:
+                out = 'Homebrew fake 7.0.17'
+            elif args[:2] == ['list', '--versions']:
+                code = 1
+            elif args[0] == 'info':
+                out = json.dumps({'formulae': [self.info[args[-1]]]})
+            elif args[0] in ('fetch', 'install'):
+                if self.fail == (args[0], args[-1]):
+                    code, err = 1, 'simulated brew failure'
+                elif args[0] == 'install':
+                    self.present.add(args[-1])
+            else:
+                raise AssertionError(command)
+        else:
+            out = 'Usage: ldid -S' if command[0].endswith('/ldid') else 'tool version 1'
+        return subprocess.CompletedProcess(command, code, out, err)
+
+    def installs(self):
+        return [c for c in self.calls if c[1:2] == ['install']]
+
+    def test_reuse_self_checked_tools_without_install_or_metadata(self):
+        deps.main()
+        self.assertEqual([], self.installs())
+        self.assertFalse(any(c[1:2] == ['info'] for c in self.calls))
+
+    def test_topological_each_node_explicit_force_bottle(self):
+        self.present.remove('ldid')
+        deps.main()
+        expected = ['base', 'crypto', 'ldid']
+        for verb in ('fetch', 'install'):
+            commands = [c for c in self.calls if c[1:2] == [verb]]
+            self.assertEqual(expected, [c[-1] for c in commands])
+            self.assertTrue(all(c[2:4] == ['--force-bottle', '--formula'] for c in commands))
+        last_info = max(i for i,c in enumerate(self.calls) if c[1:2] == ['info'])
+        first_fetch = min(i for i,c in enumerate(self.calls) if c[1:2] == ['fetch'])
+        self.assertLess(last_info, first_fetch)
+
+    def test_dependency_no_bottle_wrong_arch_cellar_missing_fields_rejected(self):
+        original = copy.deepcopy(self.info['base'])
+        for kind in ('missing', 'arch', 'cellar', 'field', 'invalid-json', 'unknown-bounds'):
+            with self.subTest(kind=kind):
+                self.info['base'] = copy.deepcopy(original)
+                entry = self.info['base']
+                if kind == 'missing':
+                    entry['bottle']['stable']['files'] = {}
+                elif kind == 'arch':
+                    entry['bottle']['stable']['files']['x86_64_sequoia'] = entry['bottle']['stable']['files'].pop('arm64_sequoia')
+                elif kind == 'cellar':
+                    entry['bottle']['stable']['files']['arm64_sequoia']['cellar'] = '/usr/local/Cellar'
+                elif kind == 'field':
+                    del entry['dependencies']
+                elif kind == 'invalid-json':
+                    entry['versions'] = None
+                else:
+                    entry['uses_from_macos'] = ['zlib']
+                self.present.discard('ldid')
+                self.calls.clear()
+                with self.assertRaises(deps.SetupError):
+                    deps.main()
+                self.assertFalse(any(c[1:2] in (['fetch'], ['install']) for c in self.calls))
+
+    def test_all_bottle_accepted(self):
+        files = self.info['base']['bottle']['stable']['files']
+        files['all'] = files.pop('arm64_sequoia')
+        self.assertEqual(['base', 'crypto', 'ldid'], deps.plan('/opt/homebrew/bin/brew', ['ldid']))
+
+    def test_brew_failure_stops_without_next_install(self):
+        for verb in ('fetch', 'install'):
+            with self.subTest(verb=verb):
+                self.calls.clear()
+                self.present.discard('ldid')
+                self.fail = (verb, 'base')
+                with self.assertRaises(deps.SetupError):
+                    deps.main()
+                self.assertFalse(any(c[1:2] == ['install'] and c[-1] in ('crypto', 'ldid') for c in self.calls))
+
+    def test_wrong_host_and_prefix_fail_before_install(self):
+        for system, arch, prefix in [('Linux', 'arm64', '/opt/homebrew'),
+                                     ('Darwin', 'x86_64', '/opt/homebrew'),
+                                     ('Darwin', 'arm64', '/usr/local')]:
+            with self.subTest(system=system, arch=arch, prefix=prefix):
+                self.system, self.arch, self.prefix = system, arch, prefix
+                with self.assertRaises(deps.SetupError):
+                    deps.main()
+                self.assertEqual([], self.installs())
+
+    def test_native_brew_symlink_allowed_intel_target_rejected(self):
+        real_resolve = Path.resolve
+        with mock.patch.object(Path, 'resolve', autospec=True,
+                               side_effect=lambda path: Path('/opt/homebrew/Homebrew/bin/brew')
+                               if str(path) == '/opt/homebrew/bin/brew' else real_resolve(path)):
+            self.assertEqual('/opt/homebrew/bin/brew', deps.host())
+        with mock.patch.object(Path, 'resolve', return_value=Path('/usr/local/Homebrew/bin/brew')):
+            with self.assertRaises(deps.SetupError):
+                deps.host()
+
+    def test_actual_host_variations_override_default_dependencies(self):
+        self.info['ldid']['dependencies'] = ['not-on-native-host']
+        self.info['ldid']['variations'] = {'arm64_sequoia': {'dependencies': ['crypto']}}
+        self.assertEqual(['base', 'crypto', 'ldid'], deps.plan('/opt/homebrew/bin/brew', ['ldid']))
+
+    def test_unknown_installed_options_and_conditional_bottles_rejected(self):
+        for key, value in [('installed', [{'used_options': ['--with-extra']}]),
+                           ('pour_bottle_only_if', 'clt_installed')]:
+            with self.subTest(key=key):
+                self.info['base'][key] = value
+                with self.assertRaises(deps.SetupError):
+                    deps.plan('/opt/homebrew/bin/brew', ['ldid'])
+                self.info['base'] = formula('base')
+
+    def test_stale_openssl_path_symlink_rejected_without_delete(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'openssl'
+            path.symlink_to('/usr/local/opt/openssl@1.1/bin/openssl')
+            with mock.patch.dict(deps.ENV, {'PATH': temp}):
+                with self.assertRaises(deps.SetupError):
+                    deps.stale_openssl('/opt/homebrew/bin/brew')
+            self.assertTrue(path.is_symlink())
+
+
+class SDKCache(unittest.TestCase):
+    def setUp(self):
+        self.temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.base = Path(self.temp)
+        self.source = self.base / 'fixture' / sdk.SDK
+        (self.source / 'usr/include').mkdir(parents=True)
+        (self.source / 'usr/include/test.h').write_text('/* fixture */\n')
+        (self.source / 'usr/current').symlink_to('include')
+        (self.source / 'SDKSettings.plist').write_bytes(plistlib.dumps({
+            'Version': '16.4', 'CanonicalName': 'iphoneos16.4'}))
+        self.tree = sdk.inventory(self.source)[1]
+        self.enterContext(mock.patch.object(sdk, 'TREE', self.tree))
+        self.cache = self.base / 'cache'
+        self.theos = self.base / 'theos'
+        self.calls = []
+
+    def seed(self):
+        sdk.shutil.copytree(self.source, self.cache / sdk.SDK, symlinks=True)
+        (self.cache / sdk.MANIFEST).write_text(json.dumps(sdk.manifest_for(self.cache / sdk.SDK)))
+
+    def fake_git(self, command, **kwargs):
+        self.calls.append(command)
+        args = command[1:]
+        out = ''
+        if args[0] == 'init':
+            Path(args[1]).mkdir()
+        elif 'checkout' in args:
+            sdk.shutil.copytree(self.source, Path(args[1]) / sdk.SDK, symlinks=True)
+        elif 'rev-parse' in args:
+            out = sdk.REVISION if args[-1] == 'HEAD' else self.tree
+        return subprocess.CompletedProcess(command, 0, out, '')
+
+    def test_miss_fetches_only_pinned_revision_sparse_path(self):
+        with mock.patch.object(sdk.subprocess, 'run', side_effect=self.fake_git):
+            sdk.prepare(self.cache, self.theos, False)
+        self.assertTrue(any(c[-1] == sdk.REVISION and 'fetch' in c for c in self.calls))
+        self.assertTrue(any('sparse-checkout' in c and c[-1] == sdk.SDK for c in self.calls))
+        self.assertFalse(any('master' in c or 'main' in c for c in self.calls))
+        self.assertTrue((self.theos / 'sdks' / sdk.SDK / 'usr/current').is_symlink())
+        self.assertEqual(sdk.validate(self.cache), sdk.manifest_for(self.theos / 'sdks' / sdk.SDK))
+
+    def test_exact_cache_hit_never_network_and_source_unchanged(self):
+        self.seed()
+        before = sdk.inventory(self.source)
+        with mock.patch.object(sdk.subprocess, 'run', side_effect=AssertionError('network on hit')):
+            sdk.prepare(self.cache, self.theos, True)
+        self.assertEqual(before, sdk.inventory(self.source))
+        self.assertFalse((self.theos / 'sdks' / sdk.SDK / sdk.MANIFEST).exists())
+
+    def test_corrupt_file_rejected_no_network(self):
+        self.seed()
+        (self.cache / sdk.SDK / 'usr/include/test.h').write_text('tampered')
+        with mock.patch.object(sdk.subprocess, 'run', side_effect=AssertionError('network')):
+            with self.assertRaises(sdk.SetupError):
+                sdk.prepare(self.cache, self.theos, True)
+        self.assertFalse(self.theos.exists())
+
+    def test_manifest_path_and_identity_tamper_rejected(self):
+        self.seed()
+        path = self.cache / sdk.MANIFEST
+        original = path.read_text()
+        for name in ('../escape', '/absolute', 'usr/../escape', 'a//b'):
+            with self.subTest(name=name):
+                data = json.loads(original)
+                data['entries'][name] = {'type': 'file', 'sha256': '0' * 64}
+                path.write_text(json.dumps(data))
+                with self.assertRaises(sdk.SetupError):
+                    sdk.validate(self.cache)
+        data = json.loads(original)
+        data['revision'] = 'master'
+        path.write_text(json.dumps(data))
+        with self.assertRaises(sdk.SetupError):
+            sdk.validate(self.cache)
+
+    def test_symlink_tamper_absolute_escape_and_internal_rejected(self):
+        self.seed()
+        path = self.cache / sdk.SDK / 'usr/current'
+        for target in ('/etc/passwd', '../../../escape', 'include/test.h'):
+            with self.subTest(target=target):
+                path.unlink()
+                path.symlink_to(target)
+                with self.assertRaises(sdk.SetupError):
+                    sdk.validate(self.cache)
+
+    def test_missing_and_extra_files_rejected(self):
+        self.seed()
+        extra = self.cache / sdk.SDK / 'unexpected'
+        extra.write_text('not in upstream')
+        with self.assertRaises(sdk.SetupError):
+            sdk.validate(self.cache)
+        extra.unlink()
+        (self.cache / sdk.SDK / 'usr/include/test.h').unlink()
+        with self.assertRaises(sdk.SetupError):
+            sdk.validate(self.cache)
+
+    def test_metadata_mismatch_and_manifest_symlink_rejected(self):
+        self.seed()
+        path = self.cache / sdk.MANIFEST
+        raw = path.read_text()
+        path.unlink()
+        outside = self.base / 'manifest'
+        outside.write_text(raw)
+        path.symlink_to(outside)
+        with self.assertRaises(sdk.SetupError):
+            sdk.validate(self.cache)
+        path.unlink()
+        path.write_text(raw)
+        (self.cache / sdk.SDK / 'SDKSettings.plist').write_bytes(plistlib.dumps({'Version': '17.0'}))
+        with self.assertRaises(sdk.SetupError):
+            sdk.validate(self.cache)
+
+    def test_git_tree_hash_matches_real_git(self):
+        # Local Git plumbing only: no clone, network, macOS emulation or package install.
+        git_root = self.source.parent
+        subprocess.run(['git', 'init', '-q', str(git_root)], check=True)
+        subprocess.run(['git', '-C', str(git_root), 'add', sdk.SDK], check=True)
+        tree = subprocess.check_output(['git', '-C', str(git_root), 'write-tree'], text=True).strip()
+        actual = subprocess.check_output(['git', '-C', str(git_root), 'ls-tree', tree, sdk.SDK], text=True)
+        self.assertEqual(self.tree, actual.split()[2])
+
+
+class Workflow(unittest.TestCase):
+    def text(self):
+        return Path(os.environ.get('CI_SETUP_WORKFLOW_UNDER_TEST', ROOT / '.github/workflows/build.yml')).read_text()
+
+    def test_native_bottle_helper_replaces_intel_unconditional_install(self):
+        text = self.text()
+        self.assertIn('runs-on: macos-15\n', text)
+        self.assertNotIn('macos-15-intel', text)
+        self.assertNotIn('brew install ldid dpkg xz', text)
+        self.assertIn('run: python3 .github/scripts/prepare-ci-dependencies.py', text)
+        self.assertIn('timeout-minutes: 8', text)
+
+    def test_exact_verified_sdk_cache_not_floating_checkout(self):
+        text = self.text()
+        self.assertIn('actions/cache/restore@v4', text)
+        self.assertIn('actions/cache/save@v4', text)
+        self.assertIn('ks999-sdk-v1-${{ runner.os }}-${{ runner.arch }}-' + sdk.REVISION, text)
+        self.assertNotIn('restore-keys:', text)
+        self.assertNotIn('git clone --depth 1 --filter=blob:none --sparse', text)
+        self.assertIn("steps.sdk-verified.outcome == 'success'", text)
+        self.assertLess(text.index('Checkout Theos (RootHide)'), text.index('actions/cache/restore@v4'))
+        self.assertLess(text.index('prepare-ci-sdk.py'), text.index('actions/cache/save@v4'))
+
+    def test_original_validation_build_collect_upload_remain(self):
+        text = self.text()
+        for command in ('default: roothide', "inputs.build_variant == 'all'", "xcode-version: '16.4'",
+                        'ref: 958fea4f779943505b15b93c88bb4db8d97b346d', 'submodules: recursive',
+                        'for test in Tests/check-*.py; do python3 "$test" -q; done',
+                        'cc -I Headers "$source" -lm -o "$binary"',
+                        'python3 .github/scripts/test_collect_release.py',
+                        'sh build.sh "${{ matrix.build_variant }}"',
+                        'python3 .github/scripts/collect-release.py collect',
+                        'uses: actions/upload-artifact@v4',
+                        'run: python3 .github/scripts/test_ci_setup.py'):
+            self.assertIn(command, text)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
