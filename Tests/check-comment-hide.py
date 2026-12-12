@@ -30,11 +30,14 @@ CHANGE = body(SETTINGS, "- (void)settingItemCell:")
 LOAD = body(CONFIG, "static void ks999_loadCommentInputHiddenPreference(")
 GET = body(CONFIG, "BOOL ks999_isCommentInputHiddenEnabled(")
 SET = body(CONFIG, "void ks999_setCommentInputHiddenEnabled(")
-ROWS = ("splash", "bottomBar", "featuredAdFilter", "commentInputHidden", "hotEntryHidden")
+ROWS = ("splash", "bottomBar", "featuredAdFilter", "commentInputHidden", "hotEntryHidden", "publishTime")
+LEGACY_ROWS = ROWS[:-1]
+OPTIONAL = body(SETTINGS, "static BOOL ks999_addOptionalPublishTimeSettings(")
+CARD_ROWS = ROWS + ("publishTimeColor",)
 
 
 class CommentHideContracts(unittest.TestCase):
-    def test_public_interface_preserves_four_keys_and_adds_fifth(self):
+    def test_public_interface_preserves_five_keys_and_adds_time_preferences(self):
         keys = dict(re.findall(r'NSString \*const (KS999\w+Key) = @"([^"]+)";', CONFIG))
         self.assertEqual(keys, {
             "KS999SplashAdRemovalKey": "com.ygxmm.ks999.remove_splash_ads",
@@ -42,6 +45,8 @@ class CommentHideContracts(unittest.TestCase):
             "KS999FeaturedAdFilterKey": "com.ygxmm.ks999.filter_featured_ads",
             "KS999CommentInputHiddenKey": "com.ygxmm.ks999.hide_comment_input_bar",
             "KS999HotEntryHiddenKey": "com.ygxmm.ks999.hide_hot_entry",
+            "KS999PublishTimeEnabledKey": "com.ygxmm.ks999.show_publish_time",
+            "KS999PublishTimeColorKey": "com.ygxmm.ks999.publish_time_color",
         })
         for declaration in (
             "NSString *const KS999CommentInputHiddenKey;",
@@ -68,19 +73,32 @@ class CommentHideContracts(unittest.TestCase):
         self.assertNotRegex(CONFIG + SETTINGS, r'setBool:(?:NO|false|0)\b')
         self.assertNotRegex(OPEN, r'ks999_set\w+Enabled\(')
         self.assertIn("commentInputHiddenItem.currentValue = @(ks999_isCommentInputHiddenEnabled());", OPEN)
+        self.assertIn("publishTimeItem.currentValue = @(ks999_isPublishTimeEnabled());", OPTIONAL)
+        self.assertNotIn("setBool:", body(CONFIG, "static void ks999_loadPublishTimePreferencesLocked("))
         self.assertEqual(SETTINGS.count("ks999_setCommentInputHiddenEnabled("), 1)
 
     def test_fourth_native_row_and_card_order(self):
         view = body(SETTINGS, "- (void)viewDidLoad")
-        self.assertRegex(view, r'heading,\s*self\.splashCell,\s*self\.bottomBarCell,\s*self\.featuredAdFilterCell,\s*self\.commentInputHiddenCell')
-        positions = [OPEN.index("KSSettingItem *" + row + "Item =") for row in ROWS]
+        expected_cells = ["self." + row + "Cell" for row in LEGACY_ROWS]
+        self.assertRegex(view, r'arrayWithArray:@\[\s*heading,\s*' +
+                         r'\s*,\s*'.join(re.escape(cell) for cell in expected_cells) + r'\s*\]')
+        optional_layout = body(view, 'if (self.publishTimeCell && self.publishTimeColorRow')
+        self.assertLess(optional_layout.index('[rows addObject:self.publishTimeCell]'),
+                        optional_layout.index('[rows addObject:self.publishTimeColorRow]'))
+        positions = [OPEN.index("KSSettingItem *" + row + "Item =") for row in LEGACY_ROWS]
         self.assertEqual(positions, sorted(positions))
+        self.assertIn('hotEntryHiddenItem.lastInCard = !hasPublishTimeSettings;', OPEN)
+        self.assertIn('hotEntryHiddenItem.cardShowsSeparator = hasPublishTimeSettings;', OPEN)
         self.assertIn('ks999_makeNativeSetting(@"隐藏底部评论栏", KS999CommentInputHiddenKey, YES)', OPEN)
         self.assertIn('commentInputHiddenItem.image = ks999_systemIcon(@"eye.slash");', OPEN)
-        for row in ROWS:
-            self.assertIn(f"{row}Item.firstInCard = {'YES' if row == 'splash' else 'NO'};", OPEN)
-            self.assertIn(f"{row}Item.lastInCard = {'YES' if row == 'hotEntryHidden' else 'NO'};", OPEN)
-            self.assertIn(f"{row}Item.cardShowsSeparator = {'NO' if row == 'hotEntryHidden' else 'YES'};", OPEN)
+        for row in CARD_ROWS:
+            source = OPTIONAL if row in ('publishTime', 'publishTimeColor') else OPEN
+            self.assertIn(f"{row}Item.firstInCard = {'YES' if row == 'splash' else 'NO'};", source)
+            if row != 'hotEntryHidden':
+                self.assertIn(f"{row}Item.lastInCard = {'YES' if row == 'publishTimeColor' else 'NO'};", source)
+                self.assertIn(f"{row}Item.cardShowsSeparator = {'NO' if row == 'publishTimeColor' else 'YES'};", source)
+        self.assertIn('ks999_makeNativeSetting(@"显示具体发布时间", KS999PublishTimeEnabledKey, YES)', OPTIONAL)
+        self.assertIn('ks999_makeNativeSetting(@"时间颜色", KS999PublishTimeColorKey, NO)', OPTIONAL)
 
     def test_all_objects_validated_before_native_height(self):
         valid = body(SETTINGS, "static BOOL ks999_validNativeSwitchCell(")
@@ -89,21 +107,28 @@ class CommentHideContracts(unittest.TestCase):
                          "[cell.rightSwitch isKindOfClass:UISwitch.class]"):
             self.assertIn(contract, valid)
         height_start = OPEN.index("CGFloat splashHeight")
-        for row in ROWS:
+        for row in LEGACY_ROWS:
             self.assertIn(f"if (![{row}Item isKindOfClass:itemClass]) return;", OPEN)
             self.assertIn(f"{row}Cell = ks999_makeNativeSettingCell({row}Item, nil);", OPEN)
             self.assertLess(OPEN.index(f"ks999_validNativeSwitchCell({row}Cell, {row}Item)"), height_start)
+        for row in ('publishTime', 'publishTimeColor'):
+            self.assertIn(f'if (![{row}Item isKindOfClass:itemClass]) return NO;', OPTIONAL)
+        self.assertLess(OPTIONAL.index('ks999_validNativeSwitchCell(publishTimeCell, publishTimeItem)'), OPTIONAL.index('CGFloat publishTimeHeight'))
+        self.assertLess(OPTIONAL.index('publishTimeColorCell.baseSettingItem != publishTimeColorItem'), OPTIONAL.index('CGFloat publishTimeHeight'))
+        self.assertIn('publishTimeColorCell = ks999_makeNativeSettingCell(publishTimeColorItem, nil);', OPTIONAL)
+        self.assertIn('publishTimeColorItem.settingItemType = 2;', OPTIONAL)
 
     def test_finite_positive_heights_constraints_and_delegates(self):
         view = body(SETTINGS, "- (void)viewDidLoad")
         for row in ROWS:
-            self.assertIn(f"[{row}Cell.class cellHeightWithItem:{row}Item]", OPEN)
-            self.assertIn(f"!isfinite({row}Height) || {row}Height <= 0", OPEN)
-            self.assertIn(f"page.{row}Cell = {row}Cell;", OPEN)
-            self.assertIn(f"page.{row}Height = {row}Height;", OPEN)
+            source = OPTIONAL if row == "publishTime" else OPEN
+            self.assertIn(f"[{row}Cell.class cellHeightWithItem:{row}Item]", source)
+            self.assertIn(f"!isfinite({row}Height) || {row}Height <= 0", source)
+            self.assertIn(f"page.{row}Cell = {row}Cell;", source)
+            self.assertIn(f"page.{row}Height = {row}Height;", source)
             self.assertIn(f"self.{row}Cell.translatesAutoresizingMaskIntoConstraints = NO;", view)
             self.assertIn(f"[self.{row}Cell.heightAnchor constraintEqualToConstant:self.{row}Height]", view)
-            self.assertIn(f"{row}Cell.delegate = page;", OPEN)
+            self.assertIn(f"{row}Cell.delegate = page;", source)
 
     def test_callback_rejects_bad_identity_before_writing(self):
         first_write = CHANGE.index("item.currentValue =")

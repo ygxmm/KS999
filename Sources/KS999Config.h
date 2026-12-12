@@ -1,6 +1,17 @@
 #pragma once
 
 #import <Foundation/Foundation.h>
+#import <UIKit/UIKit.h>
+
+FOUNDATION_EXPORT NSString *const KS999PublishTimeEnabledKey;
+FOUNDATION_EXPORT NSString *const KS999PublishTimeColorKey;
+FOUNDATION_EXPORT NSNotificationName const KS999PublishTimePreferencesDidChangeNotification;
+// Independent default-off preference. Missing/invalid colors read white at alpha .85,
+// without writing defaults. Valid setters persist before notifying on the main queue.
+FOUNDATION_EXPORT BOOL ks999_isPublishTimeEnabled(void);
+FOUNDATION_EXPORT void ks999_setPublishTimeEnabled(BOOL enabled);
+FOUNDATION_EXPORT UIColor *ks999_publishTimeColor(void);
+FOUNDATION_EXPORT void ks999_setPublishTimeColor(UIColor *color);
 
 FOUNDATION_EXPORT NSString *const KS999SplashAdRemovalKey;
 FOUNDATION_EXPORT NSString *const KS999BottomBarTransparentKey;

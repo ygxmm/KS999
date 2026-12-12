@@ -8,6 +8,19 @@ E = (P/'Sources/KS999SettingsEntry.m').read_text()
 C = (P/'Sources/KS999SettingsController.m').read_text()
 S = '\n'.join(p.read_text() for d in ('Headers','Sources','Hooks') for p in (P/d).iterdir() if p.is_file())
 
+def body(source, signature):
+    start = source.index('{', source.index(signature))
+    depth = 0
+    for token in re.finditer(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/|[{}]', source[start:]):
+        if token.group() == '{':
+            depth += 1
+        elif token.group() == '}':
+            depth -= 1
+            if depth == 0:
+                return source[start + 1:start + token.start()]
+    raise AssertionError('Unterminated body: ' + signature)
+
+
 class UIContracts(unittest.TestCase):
     def test_native_indices_untouched(self):
         for name in ('numberOfRowsInSection', 'cellForRowAtIndexPath', 'heightForRowAtIndexPath', 'didSelectRowAtIndexPath'):
@@ -148,7 +161,7 @@ class UIContracts(unittest.TestCase):
         self.assertIn('row.accessibilityElementsHidden = YES;',E)
 
     def test_opaque_root_not_scroll_root(self):
-        self.assertIn('@interface KS999SettingsController : UIViewController\n', C)
+        self.assertRegex(C, r'@interface\s+KS999SettingsController\s*:\s*UIViewController\s*(?:<\s*UIColorPickerViewControllerDelegate\s*>\s*)?\n')
         self.assertIn('self.view.backgroundColor = background;', C)
         self.assertIn('self.view.opaque = YES;', C)
         self.assertIn('self.scrollView.backgroundColor = background;', C)
@@ -177,19 +190,38 @@ class UIContracts(unittest.TestCase):
         self.assertNotIn('setContentOffset', C)
 
     def test_settings_viewport_has_one_layout_owner(self):
-        self.assertRegex(C, r'initWithArrangedSubviews:@\[\s*heading, self\.splashCell, self\.bottomBarCell, self\.featuredAdFilterCell, self\.commentInputHiddenCell, self\.hotEntryHiddenCell\s*\]')
+        rows = ('splash', 'bottomBar', 'featuredAdFilter', 'commentInputHidden', 'hotEntryHidden', 'publishTime')
+        expected = [f'self.{row}Cell' for row in rows[:-1]]
+        self.assertRegex(C, r'arrayWithArray:@\[\s*heading,\s*' +
+                         r'\s*,\s*'.join(re.escape(cell) for cell in expected) + r'\s*\]')
+        self.assertIn('initWithArrangedSubviews:rows', C)
+        optional_layout = body(C, 'if (self.publishTimeCell && self.publishTimeColorRow')
+        self.assertIn('[rows addObject:self.publishTimeCell];', optional_layout)
+        self.assertIn('[rows addObject:self.publishTimeColorRow];', optional_layout)
         self.assertIn('group.axis = UILayoutConstraintAxisVertical;', C)
         for old in ('UITableViewDataSource', 'UITableViewDelegate', 'UITableViewStylePlain',
                     'viewForHeaderInSection:', 'cellForRowAtIndexPath:', 'estimatedSectionHeaderHeight',
                     'KS999NativeSettingRow', 'ks999_makeNativeSettingRow('):
             self.assertNotIn(old, C)
-        for cell, height in (('splashCell', 'splashHeight'), ('bottomBarCell', 'bottomBarHeight')):
+        for cell, height in ((row + 'Cell', row + 'Height') for row in rows):
             self.assertIn(f'self.{cell}.translatesAutoresizingMaskIntoConstraints = NO;', C)
             self.assertIn(f'[self.{cell}.heightAnchor constraintEqualToConstant:self.{height}]', C)
             self.assertIn(f'{cell}.rightSwitch.accessibilityLabel', C)
 
-    def test_five_persisted_function_rows_share_one_native_card(self):
-        self.assertEqual(C.count('ks999_makeNativeSettingCell('), 5)
+    def test_six_persisted_function_rows_and_color_share_one_native_card(self):
+        opening = C.split('void ks999_openSettings(', 1)[1]
+        optional = body(C, 'static BOOL ks999_addOptionalPublishTimeSettings(')
+        self.assertEqual(opening.count('ks999_makeNativeSettingCell('), 5)
+        self.assertEqual(optional.count('ks999_makeNativeSettingCell('), 2)
+        rows = ('splash', 'bottomBar', 'featuredAdFilter', 'commentInputHidden', 'hotEntryHidden', 'publishTime')
+        for row, getter in zip(rows, ('SplashAdRemoval', 'BottomBarTransparent', 'FeaturedAdFilter', 'CommentInputHidden', 'HotEntryHidden', 'PublishTime')):
+            source = optional if row == 'publishTime' else opening
+            self.assertIn(f'{row}Item.currentValue = @(ks999_is{getter}Enabled());', source)
+            self.assertIn(f'{row}Cell.delegate = page;', source)
+            self.assertIn(f'{row}Item.firstInCard = {"YES" if row == "splash" else "NO"};', source)
+            if row != 'hotEntryHidden':
+                self.assertIn(f'{row}Item.lastInCard = NO;', source)
+                self.assertIn(f'{row}Item.cardShowsSeparator = YES;', source)
         self.assertIn('splashCell.delegate = page;', C)
         self.assertIn('bottomBarCell.delegate = page;', C)
         self.assertIn('splashItem.currentValue = @(ks999_isSplashAdRemovalEnabled());', C)
@@ -205,12 +237,22 @@ class UIContracts(unittest.TestCase):
         self.assertIn('commentInputHiddenItem.lastInCard = NO;', C)
         self.assertIn('commentInputHiddenItem.cardShowsSeparator = YES;', C)
         self.assertIn('hotEntryHiddenItem.firstInCard = NO;', C)
-        self.assertIn('hotEntryHiddenItem.lastInCard = YES;', C)
-        self.assertIn('hotEntryHiddenItem.cardShowsSeparator = NO;', C)
-        opening = C.split('void ks999_openSettings(', 1)[1]
-        for row in ('splash','bottomBar','featuredAdFilter','commentInputHidden','hotEntryHidden'):
-            self.assertLess(opening.index(f'ks999_validNativeSwitchCell({row}Cell, {row}Item)'),
-                            opening.index('[navigation pushViewController:page animated:YES];'))
+        self.assertIn('hotEntryHiddenItem.lastInCard = !hasPublishTimeSettings;', C)
+        self.assertIn('hotEntryHiddenItem.cardShowsSeparator = hasPublishTimeSettings;', C)
+        self.assertIn('publishTimeColorItem.firstInCard = NO;', optional)
+        self.assertIn('publishTimeColorItem.lastInCard = YES;', optional)
+        self.assertIn('publishTimeColorItem.cardShowsSeparator = NO;', optional)
+        self.assertIn('publishTimeColorItem.settingItemType = 2;', optional)
+        self.assertIn('publishTimeColorCell.baseSettingItem != publishTimeColorItem', optional)
+        for row in rows:
+            if row == 'publishTime':
+                self.assertLess(optional.index(f'ks999_validNativeSwitchCell({row}Cell, {row}Item)'),
+                                optional.index('page.publishTimeCell ='))
+                self.assertLess(opening.index('ks999_addOptionalPublishTimeSettings(page)'),
+                                opening.index('[navigation pushViewController:page animated:YES];'))
+            else:
+                self.assertLess(opening.index(f'ks999_validNativeSwitchCell({row}Cell, {row}Item)'),
+                                opening.index('[navigation pushViewController:page animated:YES];'))
         self.assertIn('cell.baseSettingItem == item && [cell.rightSwitch isKindOfClass:UISwitch.class]', C)
         self.assertIn('sender != cell.rightSwitch', C)
         self.assertIn('cell == self.splashCell && [item.settingKey isEqualToString:KS999SplashAdRemovalKey]', C)
@@ -228,7 +270,34 @@ class UIContracts(unittest.TestCase):
         self.assertIn('navigation.topViewController == strongSelf',C)
         self.assertIn('navigation.topViewController != owner',C)
         self.assertIn('navigation.transitionCoordinator',C)
-        self.assertNotIn('presentViewController:',C)
+        opening = body(C, 'void ks999_openSettings(')
+        about = body(C, '- (BOOL)ks999_openAboutSection:(KS999AboutSection)section {')
+        self.assertNotIn('presentViewController:', opening + about + E)
+        self.assertIn('[navigation pushViewController:page animated:YES];', opening)
+        self.assertIn('[navigation pushViewController:page animated:YES];', about)
+        picker = body(C, '- (void)ks999_openPublishTimeColor:')
+        # Exactly one permitted modal, isolated behind UIKit/ownership guards.
+        self.assertEqual(C.count('presentViewController:'), 1)
+        for guard in ('!NSThread.isMainThread', 'sender != self.publishTimeColorRow', '!sender.enabled',
+                      '!self.viewIfLoaded.window', '!sender.window', 'sender.nativeCell.baseSettingItem != sender.item',
+                      '[sender.item.settingKey isEqualToString:KS999PublishTimeColorKey]',
+                      'navigation.topViewController != self', 'navigation.transitionCoordinator', 'self.transitionCoordinator',
+                      'self.presentedViewController', 'self.publishTimeColorPicker', 'self.isBeingDismissed',
+                      'self.isMovingFromParentViewController', '@available(iOS 14.0, *)'):
+            self.assertLess(picker.index(guard), picker.index('presentViewController:'))
+        for setup in ('UIColorPickerViewController *picker = [UIColorPickerViewController new];',
+                      'picker.supportsAlpha = YES;', 'picker.selectedColor = ks999_publishTimeColor();',
+                      'picker.delegate = self;', 'self.publishTimeColorPicker = picker;',
+                      '[self presentViewController:picker animated:YES completion:nil];'):
+            self.assertIn(setup, picker)
+        ownership = body(C, '- (BOOL)ks999_ownsPublishTimePicker:')
+        for token in ('NSThread.isMainThread', 'picker == self.publishTimeColorPicker', 'picker.delegate == self',
+                      'self.presentedViewController == picker', 'picker.presentingViewController == self',
+                      'self.navigationController.topViewController == self', '!self.isBeingDismissed',
+                      '!self.isMovingFromParentViewController'):
+            self.assertIn(token, ownership)
+        select = body(C, '- (void)colorPickerViewControllerDidSelectColor:')
+        self.assertLess(select.index('ks999_ownsPublishTimePicker:picker'), select.index('ks999_setPublishTimeColor('))
         self.assertNotIn('dispatch_after',C)
 
     def test_original_native_style_sampling(self):
