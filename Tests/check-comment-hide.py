@@ -47,6 +47,7 @@ class CommentHideContracts(unittest.TestCase):
             "KS999HotEntryHiddenKey": "com.ygxmm.ks999.hide_hot_entry",
             "KS999PublishTimeEnabledKey": "com.ygxmm.ks999.show_publish_time",
             "KS999PublishTimeColorKey": "com.ygxmm.ks999.publish_time_color",
+            "KS999AdFloatHiddenKey": "com.ygxmm.ks999.hide_ad_float",
         })
         for declaration in (
             "NSString *const KS999CommentInputHiddenKey;",

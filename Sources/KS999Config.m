@@ -141,6 +141,31 @@ void ks999_setPublishTimeColor(UIColor *color) {
     ks999_setPublishTimeColorHex(hex);
 }
 
+NSString *const KS999AdFloatHiddenKey = @"com.ygxmm.ks999.hide_ad_float";
+NSNotificationName const KS999AdFloatPreferencesDidChangeNotification = @"com.ygxmm.ks999.ad_float_preferences_changed";
+static dispatch_once_t ks999_adFloatPreferenceOnce;
+static atomic_bool ks999_adFloatPreferenceCache;
+
+static void ks999_loadAdFloatPreference(void) {
+    dispatch_once(&ks999_adFloatPreferenceOnce, ^{
+        // Missing preference is off. Opening settings must not write defaults.
+        atomic_store(&ks999_adFloatPreferenceCache,
+            [NSUserDefaults.standardUserDefaults boolForKey:KS999AdFloatHiddenKey]);
+    });
+}
+BOOL ks999_isAdFloatHiddenEnabled(void) {
+    ks999_loadAdFloatPreference();
+    return atomic_load(&ks999_adFloatPreferenceCache);
+}
+void ks999_setAdFloatHiddenEnabled(BOOL enabled) {
+    ks999_loadAdFloatPreference();
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:KS999AdFloatHiddenKey];
+    atomic_store(&ks999_adFloatPreferenceCache, enabled);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:KS999AdFloatPreferencesDidChangeNotification object:nil];
+    });
+}
+
 NSString *const KS999SplashAdRemovalKey = @"com.ygxmm.ks999.remove_splash_ads";
 NSString *const KS999BottomBarTransparentKey = @"com.ygxmm.ks999.bottom_bar_transparent";
 NSString *const KS999FeaturedAdFilterKey = @"com.ygxmm.ks999.filter_featured_ads";

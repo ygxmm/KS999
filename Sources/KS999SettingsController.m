@@ -103,6 +103,8 @@ static BOOL ks999_publishTimeNativeABI(void) {
 @property (nonatomic, strong) KSSettingItemCell *commentInputHiddenCell;
 @property (nonatomic, strong) KSSettingItemCell *hotEntryHiddenCell;
 @property (nonatomic, strong) KS999PublishTimeRow *publishTimeRow;
+@property (nonatomic, strong) KSSettingItemCell *adFloatCell;
+@property (nonatomic) CGFloat adFloatHeight;
 @property (nonatomic) CGFloat splashHeight;
 @property (nonatomic) CGFloat bottomBarHeight;
 @property (nonatomic) CGFloat featuredAdFilterHeight;
@@ -170,6 +172,21 @@ static BOOL ks999_publishTimeNativeABI(void) {
     }
     UIStackView *group = [[UIStackView alloc] initWithArrangedSubviews:rows];
     group.axis = UILayoutConstraintAxisVertical;
+    // A separate optional card leaves the original five switches and time link intact.
+    if (self.adFloatCell && isfinite(self.adFloatHeight) && self.adFloatHeight > 0) {
+        UIView *adSpacing = [UIView new];
+        [adSpacing.heightAnchor constraintEqualToConstant:16].active = YES;
+        UILabel *adTitle = ks999_makeSettingsGroupTitle(@"广告浮窗");
+        UIStackView *adHeading = [[UIStackView alloc] initWithArrangedSubviews:@[adTitle]];
+        adHeading.layoutMarginsRelativeArrangement = YES;
+        adHeading.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(8, 16, 8, 16);
+        self.adFloatCell.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.adFloatCell.heightAnchor constraintEqualToConstant:self.adFloatHeight].active = YES;
+        UIStackView *adGroup = [[UIStackView alloc] initWithArrangedSubviews:@[adHeading, self.adFloatCell]];
+        adGroup.axis = UILayoutConstraintAxisVertical;
+        [group addArrangedSubview:adSpacing];
+        [group addArrangedSubview:adGroup];
+    }
     __weak typeof(self) weakSelf = self;
     UIStackView *about = ks999_makeAboutGroup(^BOOL(KS999AboutSection section) {
         return [weakSelf ks999_openAboutSection:section];
@@ -285,7 +302,7 @@ static BOOL ks999_publishTimeNativeABI(void) {
         ![sender isKindOfClass:UISwitch.class]) return;
     if (cell != self.splashCell && cell != self.bottomBarCell &&
         cell != self.featuredAdFilterCell && cell != self.commentInputHiddenCell &&
-        cell != self.hotEntryHiddenCell) return;
+        cell != self.hotEntryHiddenCell && cell != self.adFloatCell) return;
     KSSettingItem *item = cell.baseSettingItem;
     if (!ks999_validNativeSwitchCell(cell, item) || sender != cell.rightSwitch ||
         ![item.settingKey isKindOfClass:NSString.class]) return;
@@ -310,9 +327,37 @@ static BOOL ks999_publishTimeNativeABI(void) {
         item.currentValue = @(sender.isOn);
         ks999_setHotEntryHiddenEnabled(sender.isOn);
         ks999_refreshHotEntryGroups();
+    } else if (cell == self.adFloatCell && sender == self.adFloatCell.rightSwitch &&
+               [item.settingKey isEqualToString:KS999AdFloatHiddenKey]) {
+        item.currentValue = @(sender.isOn);
+        ks999_setAdFloatHiddenEnabled(sender.isOn);
     }
 }
 @end
+
+static BOOL ks999_addOptionalAdFloatSettings(KS999SettingsController *page) {
+    if (!NSThread.isMainThread || !ks999_publishTimeNativeABI()) return NO;
+    Class itemClass = NSClassFromString(@"KSSettingItem");
+    KSSettingItem *item = ks999_makeNativeSetting(@"屏蔽广告浮窗", KS999AdFloatHiddenKey, YES);
+    if (![item isKindOfClass:itemClass]) return NO;
+    item.image = ks999_systemIcon(@"rectangle.badge.xmark");
+    item.currentValue = @(ks999_isAdFloatHiddenEnabled());
+    item.firstInCard = YES;
+    item.lastInCard = YES;
+    item.cardShowsSeparator = NO;
+    KSSettingItemCell *cell = ks999_makeNativeSettingCell(item, nil);
+    if (!ks999_validNativeSwitchCell(cell, item)) return NO;
+    CGFloat height = [cell.class cellHeightWithItem:item];
+    if (!isfinite(height) || height <= 0) return NO;
+    page.adFloatCell = cell;
+    page.adFloatHeight = height;
+    cell.delegate = page;
+    cell.accessibilityIdentifier = @"com.ygxmm.ks999.ad-float-row";
+    cell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.ad-float-switch";
+    cell.rightSwitch.accessibilityLabel = item.title;
+    cell.rightSwitch.accessibilityHint = @"隐藏已识别的悬浮推广挂件，不屏蔽正常弹窗和播放控件。";
+    return YES;
+}
 
 static BOOL ks999_addOptionalPublishTimeSettings(KS999SettingsController *page) {
     // ABI/factory failure only omits the navigation row, never the legacy five.
@@ -406,6 +451,7 @@ void ks999_openSettings(UIResponder *source) {
     hotEntryHiddenItem.currentValue = @(ks999_isHotEntryHiddenEnabled());
     hotEntryHiddenItem.firstInCard = NO;
     KS999SettingsController *page = [KS999SettingsController new];
+    ks999_addOptionalAdFloatSettings(page); // A failed optional row cannot abort the old page.
     BOOL hasPublishTimeSettings = ks999_addOptionalPublishTimeSettings(page);
     hotEntryHiddenItem.lastInCard = !hasPublishTimeSettings;
     hotEntryHiddenItem.cardShowsSeparator = hasPublishTimeSettings;

@@ -20,6 +20,11 @@ FOUNDATION_EXPORT UIColor *ks999_publishTimeColorForHex(NSString *text);
 // Same persistence/notification path as the UIColor setter. Invalid input returns NO.
 FOUNDATION_EXPORT BOOL ks999_setPublishTimeColorHex(NSString *text);
 
+FOUNDATION_EXPORT NSString *const KS999AdFloatHiddenKey;
+FOUNDATION_EXPORT NSNotificationName const KS999AdFloatPreferencesDidChangeNotification;
+FOUNDATION_EXPORT BOOL ks999_isAdFloatHiddenEnabled(void);
+FOUNDATION_EXPORT void ks999_setAdFloatHiddenEnabled(BOOL enabled);
+
 FOUNDATION_EXPORT NSString *const KS999SplashAdRemovalKey;
 FOUNDATION_EXPORT NSString *const KS999BottomBarTransparentKey;
 FOUNDATION_EXPORT NSString *const KS999FeaturedAdFilterKey;
