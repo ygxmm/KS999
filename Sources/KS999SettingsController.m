@@ -105,6 +105,9 @@ static BOOL ks999_publishTimeNativeABI(void) {
 @property (nonatomic, strong) KS999PublishTimeRow *publishTimeRow;
 @property (nonatomic, strong) KSSettingItemCell *adFloatCell;
 @property (nonatomic) CGFloat adFloatHeight;
+@property (nonatomic, strong) KSSettingItemCell *homeTopBarCell;
+@property (nonatomic, strong) KSSettingItem *homeTopBarItem;
+@property (nonatomic) CGFloat homeTopBarHeight;
 @property (nonatomic) CGFloat splashHeight;
 @property (nonatomic) CGFloat bottomBarHeight;
 @property (nonatomic) CGFloat featuredAdFilterHeight;
@@ -186,6 +189,21 @@ static BOOL ks999_publishTimeNativeABI(void) {
         adGroup.axis = UILayoutConstraintAxisVertical;
         [group addArrangedSubview:adSpacing];
         [group addArrangedSubview:adGroup];
+    }
+    // This native card is optional and never changes either existing card's tail.
+    if (self.homeTopBarCell && isfinite(self.homeTopBarHeight) && self.homeTopBarHeight > 0) {
+        UIView *homeSpacing = [UIView new];
+        [homeSpacing.heightAnchor constraintEqualToConstant:16].active = YES;
+        UILabel *homeTitle = ks999_makeSettingsGroupTitle(@"首页频道");
+        UIStackView *homeHeading = [[UIStackView alloc] initWithArrangedSubviews:@[homeTitle]];
+        homeHeading.layoutMarginsRelativeArrangement = YES;
+        homeHeading.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(8, 16, 8, 16);
+        self.homeTopBarCell.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.homeTopBarCell.heightAnchor constraintEqualToConstant:self.homeTopBarHeight].active = YES;
+        UIStackView *homeGroup = [[UIStackView alloc] initWithArrangedSubviews:@[homeHeading, self.homeTopBarCell]];
+        homeGroup.axis = UILayoutConstraintAxisVertical;
+        [group addArrangedSubview:homeSpacing];
+        [group addArrangedSubview:homeGroup];
     }
     __weak typeof(self) weakSelf = self;
     UIStackView *about = ks999_makeAboutGroup(^BOOL(KS999AboutSection section) {
@@ -300,6 +318,18 @@ static BOOL ks999_publishTimeNativeABI(void) {
     if (!NSThread.isMainThread || !cell ||
         ![cell isKindOfClass:NSClassFromString(@"KSSettingItemCell")] ||
         ![sender isKindOfClass:UISwitch.class]) return;
+    // The new optional row owns only its exact item/switch in this visible window.
+    if (cell == self.homeTopBarCell) {
+        if (!ks999_publishTimeNativeABI()) return;
+        KSSettingItem *homeItem = cell.baseSettingItem;
+        if (homeItem != self.homeTopBarItem || !ks999_validNativeSwitchCell(cell, homeItem) ||
+            sender != cell.rightSwitch || ![homeItem.settingKey isKindOfClass:NSString.class] ||
+            ![homeItem.settingKey isEqualToString:KS999HomeTopBarSimplifiedKey] ||
+            !cell.window || cell.window != self.viewIfLoaded.window || sender.window != cell.window) return;
+        homeItem.currentValue = @(sender.isOn);
+        ks999_setHomeTopBarSimplifiedEnabled(sender.isOn);
+        return;
+    }
     if (cell != self.splashCell && cell != self.bottomBarCell &&
         cell != self.featuredAdFilterCell && cell != self.commentInputHiddenCell &&
         cell != self.hotEntryHiddenCell && cell != self.adFloatCell) return;
@@ -334,6 +364,36 @@ static BOOL ks999_publishTimeNativeABI(void) {
     }
 }
 @end
+
+static BOOL ks999_addOptionalHomeTopBarSettings(KS999SettingsController *page) {
+    // Unsupported private ABI/factory results omit only this native card.
+    if (!NSThread.isMainThread || !page || !ks999_publishTimeNativeABI()) return NO;
+    @try {
+        Class itemClass = NSClassFromString(@"KSSettingItem");
+        KSSettingItem *item = ks999_makeNativeSetting(@"精简首页频道", KS999HomeTopBarSimplifiedKey, YES);
+        if (![item isKindOfClass:itemClass]) return NO;
+        item.image = ks999_systemIcon(@"line.3.horizontal.decrease");
+        item.currentValue = @(ks999_isHomeTopBarSimplifiedEnabled());
+        item.firstInCard = YES;
+        item.lastInCard = YES;
+        item.cardShowsSeparator = NO;
+        KSSettingItemCell *cell = ks999_makeNativeSettingCell(item, nil);
+        if (!ks999_validNativeSwitchCell(cell, item)) return NO;
+        CGFloat height = [cell.class cellHeightWithItem:item];
+        if (!isfinite(height) || height <= 0) return NO;
+        cell.delegate = page;
+        cell.accessibilityIdentifier = @"com.ygxmm.ks999.home-top-bar-row";
+        cell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.home-top-bar-switch";
+        cell.rightSwitch.accessibilityLabel = item.title;
+        cell.rightSwitch.accessibilityHint = @"保留并居中当前频道文字和选中线，隐藏其他频道和排序按钮，禁止频道横向滑动；菜单、搜索和状态栏不变。";
+        page.homeTopBarItem = item;
+        page.homeTopBarCell = cell;
+        page.homeTopBarHeight = height;
+        return YES;
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
 
 static BOOL ks999_addOptionalAdFloatSettings(KS999SettingsController *page) {
     if (!NSThread.isMainThread || !ks999_publishTimeNativeABI()) return NO;
@@ -452,6 +512,7 @@ void ks999_openSettings(UIResponder *source) {
     hotEntryHiddenItem.firstInCard = NO;
     KS999SettingsController *page = [KS999SettingsController new];
     ks999_addOptionalAdFloatSettings(page); // A failed optional row cannot abort the old page.
+    ks999_addOptionalHomeTopBarSettings(page); // A failed home card never blocks legacy settings.
     BOOL hasPublishTimeSettings = ks999_addOptionalPublishTimeSettings(page);
     hotEntryHiddenItem.lastInCard = !hasPublishTimeSettings;
     hotEntryHiddenItem.cardShowsSeparator = hasPublishTimeSettings;
