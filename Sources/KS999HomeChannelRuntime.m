@@ -1,5 +1,6 @@
 #import "KS999HomeChannelRuntime.h"
 #import "KS999HomeChannelPreferences.h"
+#import "KS999HomeChannelDirectory.h"
 #import "KS999HomeChannelPolicy.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -264,6 +265,7 @@ static BOOL RProtected(KS999HCRState *s, NSDictionary *before) {
         RButtonMatch(before[@"left"], after[@"left"]) && RButtonMatch(before[@"right"], after[@"right"]);
 }
 static void RLose(KS999HCRState *s) {
+    if (s) ks999_invalidateHomeChannelCatalog();
     s.lost = YES; s.pending = NO; ++s.revision;
 }
 static NSArray *RPlan(KS999HCRState *s, long long current) {
@@ -334,6 +336,8 @@ static KS999HCRState *RBind(UIViewController *box) {
     if (other && other.box != box) { RLose(other); return nil; }
     NSArray *children = RGet(config, @"childrenConfig"), *stamps = RStamps(children, config);
     if (!stamps) return nil;
+    // A newly bound home owner can replace a previously confirmed directory.
+    ks999_invalidateHomeChannelCatalog();
     KS999HCRState *s = [KS999HCRState new];
     s.box = box; s.root = root; s.top = top; s.config = config;
     s.full = children; s.stamps = stamps; s.applied = children; s.revision = 1; s.pending = YES;
@@ -425,6 +429,9 @@ static void RSetChildren(id config, SEL selector, id input) {
             s.enteringOwn = NO; directOwn = YES;
         }
         if (!s) { RDiscover(NO); s = RFindConfig(config); }
+        // A lost writer cannot refresh its snapshot, but later native inputs
+        // still revoke any read-only confirmation of its old full directory.
+        if (!directOwn && s && (s.lost || s.protectionFailed)) ks999_invalidateHomeChannelCatalog();
         if (!directOwn && s && !s.lost && !s.protectionFailed) {
             if (!RLease(s)) RLose(s);
             else {
@@ -432,8 +439,13 @@ static void RSetChildren(id config, SEL selector, id input) {
                 if (!stamps) RLose(s);
                 else {
                     BOOL replay = RSame(input, s.applied) && !RSame(input, s.full);
+                    // Replays can still update titles on shared native objects.
+                    // Nested replays during our own projection are not new input.
+                    if (!replay || !s.ownDepth) ks999_invalidateHomeChannelCatalog();
                     revision = ++s.revision; s.pending = YES;
-                    if (!replay) { s.full = input; s.stamps = stamps; }
+                    if (!replay) {
+                        s.full = input; s.stamps = stamps;
+                    }
                     // A replay of applied is never a new full and is passed as-is.
                     if (!replay && !s.processing && !s.ownDepth && !s.updateDepth && !s.nativeDepth && !RUpdateDepth &&
                         RIdle(s) && RCoherent(s, RGet(config, @"childrenConfig"), &previous)) {
@@ -460,13 +472,17 @@ static void RSetChildren(id config, SEL selector, id input) {
     @try {
         if (enhanced) RFinish(s, revision, outgoing, before, previous, RContainsPage(outgoing, previous));
         if (s.pending && !s.ownDepth && !s.updateDepth && !s.nativeDepth && !RUpdateDepth) RRefreshState(s);
+        if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
     } @catch (__unused NSException *exception) { RLose(s); }
 }
 
 static void RUpdate(id box, SEL selector, id config) {
     if (!NSThread.isMainThread) { ROrigUpdate(box, selector, config); return; }
     KS999HCRState *s = [RStates objectForKey:box];
-    if (s && s.config != config) RLose(s);
+    if (s && (s.config != config || s.lost || s.protectionFailed)) {
+        if (s.config != config) RLose(s);
+        else ks999_invalidateHomeChannelCatalog();
+    }
     ++RUpdateDepth; if (s) ++s.updateDepth;
     @try { ROrigUpdate(box, selector, config); }
     @catch (NSException *exception) { if (s) RLose(s); @throw exception; }
@@ -480,6 +496,7 @@ static void RUpdate(id box, SEL selector, id config) {
                 if (s.ownDepth || s.processing || s.nativeDepth) s.pending = YES;
                 else RRefreshState(s);
             }
+            if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
         }
     } @catch (__unused NSException *exception) { if (s) RLose(s); }
 }
@@ -487,7 +504,13 @@ static void RUpdate(id box, SEL selector, id config) {
 NSArray<NSDictionary<NSString *, id> *> *ks999_homeChannelRuntimeCatalog(UIViewController *box, id config) {
     if (!NSThread.isMainThread) return @[];
     KS999HCRState *s = [RStates objectForKey:box];
-    if (!s) return nil;
+    if (!s) {
+        if (!config) return nil;
+        if ([RRetiredConfigs containsObject:config]) return @[];
+        for (KS999HCRState *other in RStates.objectEnumerator.allObjects)
+            if (other.config == config) return @[];
+        return nil;
+    }
     @try {
         // A lost writer can only expose the complete, unchanged native list.
         // A filtered list requires a live lease to identify omitted children.
@@ -510,6 +533,12 @@ NSArray<NSDictionary<NSString *, id> *> *ks999_homeChannelRuntimeCatalog(UIViewC
     } @catch (__unused NSException *exception) { return @[]; }
 }
 
+void ks999_requestHomeChannelCatalog(void) {
+    if (!NSThread.isMainThread) return;
+    NSArray<NSDictionary<NSString *, id> *> *catalog = ks999_readLiveHomeChannelCatalog();
+    if (catalog.count) ks999_acceptHomeChannelCatalog(catalog);
+}
+
 void ks999_refreshHomeChannelsForController(UIViewController *controller) {
     if (!NSThread.isMainThread) {
         __weak UIViewController *weakController = controller;
@@ -523,11 +552,13 @@ void ks999_refreshHomeChannelsForController(UIViewController *controller) {
     NSUInteger budget = 256;
     NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
     RVisit(ancestor, 0, &budget, seen, YES);
+    if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
 }
 void ks999_refreshHomeChannels(void) {
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ ks999_refreshHomeChannels(); }); return; }
     if (!RInstalled) return;
     RDiscover(YES);
+    if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
 }
 BOOL ks999_installHomeChannelHooks(void) {
     if (!NSThread.isMainThread) return NO;

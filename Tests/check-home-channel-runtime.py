@@ -76,8 +76,25 @@ class SourceContract(unittest.TestCase):
         for token in ('s.nativeDepth', 's.ownDepth', 's.updateDepth', 's.revision != revision',
                       'RRetiredConfigs', 'pan.view == scroll', 'pan.delegate == (id)scroll',
                       '!scroll.tracking', '!scroll.dragging', '!scroll.decelerating',
-                      'RSame(input, s.applied) && !RSame(input, s.full)', 'if (!replay) { s.full = input;'):
+                      'RSame(input, s.applied) && !RSame(input, s.full)'):
             self.assertIn(token, SRC)
+        setter = re.sub(r'//[^\n]*|/\*.*?\*/', '', body('RSetChildren'), flags=re.S)
+        # A native full input can change titles without changing object identity.
+        # Only the non-own, non-filtered-replay path may replace the full list.
+        guard = setter.index('if (!directOwn && s && !s.lost && !s.protectionFailed) {')
+        replay = setter.index('BOOL replay = RSame(input, s.applied) && !RSame(input, s.full);', guard)
+        self.assertIn('if (!replay || !s.ownDepth) ks999_invalidateHomeChannelCatalog();',
+                      ' '.join(setter[replay:setter.index('if (!replay) {', replay)].split()))
+        self.assertRegex(setter[replay:], r'if\s*\(!replay\)\s*\{\s*'
+                         r's\.full\s*=\s*input;\s*s\.stamps\s*=\s*stamps;\s*\}')
+        self.assertEqual(setter[guard:].count('ks999_invalidateHomeChannelCatalog('), 1)
+        self.assertEqual(setter[:guard].count('ks999_invalidateHomeChannelCatalog('), 1)
+        self.assertIn('if (!directOwn && s && (s.lost || s.protectionFailed)) '
+                      'ks999_invalidateHomeChannelCatalog();', ' '.join(setter[:guard].split()))
+        self.assertLess(guard, setter.index('ROrigSet(config, selector, outgoing);'))
+        for field in ('full', 'stamps'):
+            self.assertEqual(len(re.findall(r'\bs\.' + field + r'\s*=(?!=)', setter)), 1)
+        self.assertIn('if (!replay && !s.processing', setter[replay:])
         self.assertIn('cubePageSubId', SRC)
         self.assertIn('NSPointerFunctionsWeakMemory', SRC)
 

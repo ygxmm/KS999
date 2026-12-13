@@ -16,7 +16,7 @@ class Integration(unittest.TestCase):
             self.assertNotIn(token,code)
     def test_settings_new_files_are_in_existing_build_glob(self):
         self.assertIn('$(wildcard Hooks/*.xm Sources/*.m)',(P/'Makefile').read_text())
-        for name in ('KS999HomeChannelPreferences','KS999HomeChannelSettingsController'):
+        for name in ('KS999HomeChannelPreferences','KS999HomeChannelDirectory','KS999HomeChannelSettingsController'):
             self.assertTrue((P/'Sources'/(name+'.m')).is_file())
             self.assertTrue((P/'Sources'/(name+'.h')).is_file())
         root=(P/'Sources/KS999SettingsController.m').read_text()
@@ -33,17 +33,18 @@ class Integration(unittest.TestCase):
     def test_settings_candidate_does_not_register_unproven_pager_hook(self):
         prefs=(P/'Sources/KS999HomeChannelPreferences.m').read_text()
         page=(P/'Sources/KS999HomeChannelSettingsController.m').read_text()
+        directory=(P/'Sources/KS999HomeChannelDirectory.m').read_text()
         for token in ('MSHookMessageEx','Interceptor','setChildrenConfig:',
                       'setContentOffset:','p_shouldBeginScrollGesture:'):
-            self.assertNotIn(token,prefs+page)
+            self.assertNotIn(token,prefs+page+directory)
         # Directory getter chain now has read-only device evidence; no permanent
         # artificial empty switch. Keep per-instance runtime capability checks.
-        self.assertNotIn('HCConfigTitlePathHasDeviceEvidence',prefs)
-        self.assertIn('class_getInstanceMethod(object_getClass(object), selector)',prefs)
-        self.assertIn('[children count] < 1',prefs)
-        self.assertIn('[children count] > 32',prefs)
-        self.assertIn('childPage != itemPage',prefs)
-        self.assertIn('HCObject(barConfig, @"title")',prefs)
+        self.assertNotIn('HCConfigTitlePathHasDeviceEvidence',directory)
+        self.assertIn('class_getInstanceMethod(object_getClass(object), selector)',directory)
+        self.assertIn('[children count] < 1',directory)
+        self.assertIn('[children count] > 32',directory)
+        self.assertIn('childPage != itemPage',directory)
+        self.assertIn('HCObject(barConfig, @"title")',directory)
     def test_documentation_separates_source_from_device_acceptance(self):
         doc=(P/'README.md').read_text()
         for token in ('自定义隐藏','导航入口','至少保留一个频道',
@@ -73,15 +74,15 @@ class Integration(unittest.TestCase):
 
     def test_runtime_full_directory_and_no_global_swipe_veto(self):
         runtime=(P/'Sources/KS999HomeChannelRuntime.m').read_text()
-        prefs=(P/'Sources/KS999HomeChannelPreferences.m').read_text()
+        directory=(P/'Sources/KS999HomeChannelDirectory.m').read_text()
         sort=(P/'Sources/KS999HomeChannelSort.m').read_text()
         self.assertEqual(runtime.count('MSHookMessageEx('),2)
         self.assertEqual(sort.count('MSHookMessageEx('),3)
         self.assertEqual(runtime.count('ks999_homeChannelPlan('),1)
         self.assertNotIn('ks999_homeChannelCatalog(',runtime)
-        self.assertIn('ks999_homeChannelRuntimeCatalog(box, currentConfig)',prefs)
-        self.assertIn('if (managed != nil)',prefs)
-        self.assertNotIn('managed.count',prefs)
+        self.assertIn('ks999_homeChannelRuntimeCatalog(box, currentConfig)',directory)
+        self.assertIn('if (managed != nil)',directory)
+        self.assertNotIn('managed.count',directory)
         for token in ('p_shouldBeginScrollGesture:', 'gestureRecognizerShouldBegin:', 'setScrollEnabled:',
                       'setContentOffset:', 'KSCubeTreeConfigration'):
             self.assertNotIn(token,runtime+sort)

@@ -16,6 +16,14 @@ SORT = 'com.ygxmm.ks999.hide_home_channel_sort'
 NOTE = 'com.ygxmm.ks999.home_channel_preferences_changed'
 
 
+DIRECTORY = (ROOT / 'Sources/KS999HomeChannelDirectory.m').read_text()
+READER = DIRECTORY[DIRECTORY.index('static BOOL HCABI'):]
+
+
+def reader_section(start, end):
+    return READER[READER.index(start):READER.index(end, READER.index(start))]
+
+
 def section(start, end):
     return SOURCE[SOURCE.index(start):SOURCE.index(end, SOURCE.index(start))]
 
@@ -60,7 +68,8 @@ class SourceContract(unittest.TestCase):
 
     def test_hidden_transaction_guards_and_sorted_target_write(self):
         code = section('BOOL ks999_setHomeChannelHidden', 'BOOL ks999_isHomeChannelSortHidden')
-        for token in ('if (!NSThread.isMainThread) return NO', 'if (!key) return NO',
+        for token in ('if (!NSThread.isMainThread || !ks999_homeChannelCatalogIsConfirmed()) return NO',
+                      'if (!key) return NO',
                       'ks999_homeChannelCatalog()', 'if (!catalog.count) return NO',
                       'if (![known containsObject:key]) return NO', '@synchronized (HCLock())',
                       'HCReadHiddenLocked(&valid)', 'if (!valid) return NO',
@@ -72,7 +81,7 @@ class SourceContract(unittest.TestCase):
         self.assertRegex(code, r'\n    }\n    if \(changed\) HCNotify\(\);')
 
     def test_sort_is_independent_main_only(self):
-        code = section('void ks999_setHomeChannelSortHidden', '// Candidate directory reader')
+        code = SOURCE[SOURCE.index('void ks999_setHomeChannelSortHidden'):]
         self.assertIn('if (!NSThread.isMainThread) return', code)
         self.assertIn('forKey:KS999HomeChannelSortHiddenKey', code)
         self.assertNotIn('ks999_homeChannelCatalog', code)
@@ -87,7 +96,7 @@ class SourceContract(unittest.TestCase):
         self.assertNotIn('@synchronized', code)
 
     def test_private_abi_is_instance_checked(self):
-        code = section('static BOOL HCABI', 'static BOOL HCExact')
+        code = reader_section('static BOOL HCABI', 'static BOOL HCExact')
         self.assertIn('class_getInstanceMethod(object_getClass(object), selector)', code)
         self.assertIn('strcmp(method_getTypeEncoding(method), types)', code)
         self.assertIn('if (!HCABI(object, selector, "@16@0:8")) return nil', code)
@@ -96,7 +105,7 @@ class SourceContract(unittest.TestCase):
         self.assertNotIn('class_getClassMethod', code)
 
     def test_owner_members_order_and_selection(self):
-        code = section('static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox', 'static BOOL HCVisit')
+        code = reader_section('static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox', 'static BOOL HCVisit')
         for token in ('HCExact(box, @"KSCubeBoxViewController")', 'box.parentViewController',
                       'HCExact(root, @"KSCubeRootViewController")', 'boxPage != 1', 'rootPage != 200',
                       'HCExact(top, @"KSCubeRFTopBarView")', 'HCObject(top, @"boxVC") != box',
@@ -112,20 +121,20 @@ class SourceContract(unittest.TestCase):
         self.assertIn('if (!boxView || !rootView', code)
 
     def test_catalog_titles_are_real_copied_and_bounded(self):
-        code = section('static NSArray<NSDictionary<NSString *, id> *> *HCEntries', 'static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox')
+        code = reader_section('static NSArray<NSDictionary<NSString *, id> *> *HCEntries', 'static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox')
         for token in ('@"childrenConfig"', '[children count] < 1', '[children count] > 32',
                       '[children count] != items.count', 'childPage != itemPage',
                       'containsObject:identifier', '@"barConfig"', 'HCObject(barConfig, @"title")',
                       'initWithString:title', 'return [entries copy]'):
             self.assertIn(token, code)
-        self.assertNotIn('推荐', SOURCE)
-        self.assertNotIn('关注', SOURCE)
-        self.assertNotIn('商城', SOURCE)
+        self.assertNotIn('推荐', DIRECTORY)
+        self.assertNotIn('关注', DIRECTORY)
+        self.assertNotIn('商城', DIRECTORY)
 
     def test_native_order_is_preserved_with_one_to_thirty_two_items(self):
-        entries = section('static NSArray<NSDictionary<NSString *, id> *> *HCEntries',
+        entries = reader_section('static NSArray<NSDictionary<NSString *, id> *> *HCEntries',
                           'static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox')
-        owner = section('static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox',
+        owner = reader_section('static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox',
                         'static BOOL HCVisit')
         self.assertIn('[children count] < 1', entries)
         self.assertIn('[children count] > 32', entries)
@@ -135,19 +144,19 @@ class SourceContract(unittest.TestCase):
         self.assertIn('id child = children[i], item = items[i]', entries)
         self.assertIn('[entries addObject:', entries)
         self.assertIn('return [entries copy]', entries)
-        directory = SOURCE[SOURCE.index('// Candidate directory reader'):]
+        directory = READER
         self.assertNotRegex(directory, r'sort(?:ed|Using)|reverseObjectEnumerator|count\]\s*[!=]=\s*5')
 
     def test_complete_native_catalog_not_filtered_by_hidden_preferences(self):
         # A future runtime filter needs a separate contract; no hidden-item cache.
-        directory = SOURCE[SOURCE.index('// Candidate directory reader'):]
+        directory = READER
         for forbidden in ('ks999_hiddenHomeChannelIDs', 'ks999_isHomeChannelHidden',
                           'KS999HiddenHomeChannelIDsKey', 'NSUserDefaults', 'minusSet:'):
             self.assertNotIn(forbidden, directory)
 
     def test_runtime_management_catalog_precedes_filtered_live_fallback(self):
-        self.assertIn('#import "KS999HomeChannelRuntime.h"', SOURCE)
-        owner = section('static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox', 'static BOOL HCVisit')
+        self.assertIn('#import "KS999HomeChannelRuntime.h"', DIRECTORY)
+        owner = reader_section('static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox', 'static BOOL HCVisit')
         managed = owner.index('ks999_homeChannelRuntimeCatalog(box, currentConfig)')
         fallback = owner.index('HCEntries(boxConfig, items)')
         self.assertLess(managed, fallback)
@@ -157,7 +166,7 @@ class SourceContract(unittest.TestCase):
         self.assertNotIn('managed.count', owner) # Empty is lease refusal, not permission to fallback.
 
     def test_catalog_read_only_bounded_with_live_capability_guards(self):
-        code = SOURCE[SOURCE.index('// Candidate directory reader'):]
+        code = READER
         for token in ('controller.viewIfLoaded', 'controller.childViewControllers',
                       'controller.presentedViewController', 'depth > 16', 'NSUInteger budget = 256',
                       'UISceneActivationStateForegroundActive', 'UIWindowScene.class',
@@ -165,15 +174,15 @@ class SourceContract(unittest.TestCase):
                       'if (!NSThread.isMainThread) return @[]', '@catch',
                       'if (!HCVisit(window.rootViewController, window, 0, &budget, seen, &result)) return @[]'):
             self.assertIn(token, code)
-        self.assertNotIn('HCConfigTitlePathHasDeviceEvidence', SOURCE)
-        self.assertNotRegex(SOURCE, r'static\s+const\s+BOOL\s+\w*(?:Evidence|Verified|Enabled)\w*\s*=')
+        self.assertNotIn('HCConfigTitlePathHasDeviceEvidence', DIRECTORY)
+        self.assertNotRegex(DIRECTORY, r'static\s+const\s+BOOL\s+\w*(?:Evidence|Verified|Enabled)\w*\s*=')
         self.assertLess(code.index('HCABI(object, selector, "@16@0:8")'), code.index('objc_msgSend'))
         self.assertIn('if (!candidate.count || (*result && ![*result isEqualToArray:candidate])) return NO', code)
         for forbidden in ('setObject:', 'setBool:', 'loadViewIfNeeded', 'valueForKey:',
                           'addSubview:', 'objc_setAssociatedObject', 'dispatch_sync'):
             self.assertNotIn(forbidden, code)
         self.assertNotRegex(code, r'\.view\b|\[\w+ view\]')
-        self.assertNotRegex(SOURCE, r'static\s+(?:UIView|UIViewController|UIWindow|id)\s*\*?\s*\w+\s*;')
+        self.assertNotRegex(DIRECTORY, r'static\s+(?:UIView|UIViewController|UIWindow|id)\s*\*?\s*\w+\s*;')
 
 
 # Everything below is an independent Python FAKE, not a bridge to Objective-C.
