@@ -100,9 +100,12 @@ static BOOL RRole(UIViewController *box, id config, UIViewController **rootOut, 
     if (topOut) *topOut = top;
     return YES; // Read eligibility deliberately permits loaded/offscreen owners.
 }
-static BOOL RLease(KS999HCRState *s) {
+static BOOL RBinding(KS999HCRState *s) {
     UIViewController *root = nil; UIView *top = nil;
-    return !s.lost && s.box && s.config && RRole(s.box, s.config, &root, &top) && root == s.root && top == s.top;
+    return s.box && s.config && RRole(s.box, s.config, &root, &top) && root == s.root && top == s.top;
+}
+static BOOL RLease(KS999HCRState *s) {
+    return !s.lost && RBinding(s) && !s.lost;
 }
 static BOOL RScrollIdle(id value, UIView *owner) {
     if (![value isKindOfClass:UIScrollView.class]) return NO;
@@ -165,8 +168,8 @@ static BOOL RFullValid(KS999HCRState *s) {
     NSArray *now = RStamps(s.full, s.config);
     return now && [now isEqualToArray:s.stamps];
 }
-static BOOL RCoherent(KS999HCRState *s, NSArray *children, long long *selectedOut) {
-    if (!RLease(s) || !RStamps(children, s.config) || !RSame(children, RGet(s.config, @"childrenConfig"))) return NO;
+static BOOL RMatches(KS999HCRState *s, NSArray *children, long long *selectedOut) {
+    if (!RStamps(children, s.config) || !RSame(children, RGet(s.config, @"childrenConfig"))) return NO;
     NSArray *items = RGet(s.top, @"viewItems");
     long long index = -1, topIndex = -1, configIndex = -1, selectedPage = 0;
     UIViewController *selected = RGet(s.box, @"selectedVC");
@@ -187,6 +190,9 @@ static BOOL RCoherent(KS999HCRState *s, NSArray *children, long long *selectedOu
     }
     if (selectedOut) *selectedOut = selectedPage;
     return YES;
+}
+static BOOL RCoherent(KS999HCRState *s, NSArray *children, long long *selectedOut) {
+    return RLease(s) && RMatches(s, children, selectedOut) && !s.lost;
 }
 
 // Compare protected roles by semantics and true screen coordinates, not pointer.
@@ -342,7 +348,12 @@ static void RRefreshOnce(KS999HCRState *s) {
     if (!RSame(current, s.applied) && !RSame(current, s.full)) { RLose(s); return; }
     if (!RIdle(s)) { s.pending = YES; return; }
     long long selected = 0;
-    if (!RCoherent(s, current, &selected)) { RLose(s); return; }
+    // Native titles and pager can settle on different callbacks. Never write
+    // during disagreement. The next refresh checks ownership and order again.
+    if (!RCoherent(s, current, &selected)) {
+        if (!s.lost) s.pending = YES;
+        return;
+    }
     NSArray *plan = RPlan(s, selected); if (!plan) { RLose(s); return; }
     s.pending = NO;
     if (RSame(plan, current)) { s.applied = current; return; }
@@ -478,16 +489,23 @@ NSArray<NSDictionary<NSString *, id> *> *ks999_homeChannelRuntimeCatalog(UIViewC
     KS999HCRState *s = [RStates objectForKey:box];
     if (!s) return nil;
     @try {
-        // No state changes, no refresh and no Prefs.catalog recursion.
-        if (s.config != config || s.ownDepth || s.updateDepth || s.processing ||
-            !RLease(s) || !RFullValid(s) || !RSame(RGet(config, @"childrenConfig"), s.applied) ||
-            !RCoherent(s, s.applied, NULL)) return @[];
+        // A lost writer can only expose the complete, unchanged native list.
+        // A filtered list requires a live lease to identify omitted children.
+        NSUInteger revision = s.revision;
+        if (s.box != box || s.config != config || s.ownDepth || s.updateDepth || s.processing ||
+            s.nativeDepth || RUpdateDepth || s.protectionFailed || [RRetiredConfigs containsObject:config] ||
+            (s.lost && !RSame(s.full, s.applied)) || !RBinding(s) || !RFullValid(s) ||
+            !RMatches(s, s.applied, NULL)) return @[];
+        for (KS999HCRState *other in RStates.objectEnumerator.allObjects)
+            if (other != s && other.config == config) return @[];
         NSMutableArray *entries = [NSMutableArray arrayWithCapacity:s.full.count];
         for (NSUInteger i = 0; i < s.full.count; i++) {
             id title = RGet(RGet(s.full[i], @"barConfig"), @"title");
             [entries addObject:@{@"id": [[NSString alloc] initWithString:s.stamps[i][@"id"]],
                                  @"title": [[NSString alloc] initWithString:title]}];
         }
+        if (!RBinding(s) || !RFullValid(s) || !RSame(RGet(config, @"childrenConfig"), s.applied) ||
+            [RStates objectForKey:box] != s || s.revision != revision) return @[];
         return [entries copy];
     } @catch (__unused NSException *exception) { return @[]; }
 }
