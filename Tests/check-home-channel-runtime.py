@@ -83,8 +83,11 @@ class SourceContract(unittest.TestCase):
         # Only the non-own, non-filtered-replay path may replace the full list.
         guard = setter.index('if (!directOwn && s && !s.lost && !s.protectionFailed) {')
         replay = setter.index('BOOL replay = RSame(input, s.applied) && !RSame(input, s.full);', guard)
-        self.assertIn('if (!replay || !s.ownDepth) ks999_invalidateHomeChannelCatalog();',
-                      ' '.join(setter[replay:setter.index('if (!replay) {', replay)].split()))
+        echo = setter.find('s.processing && RSame(input, s.projection)', guard)
+        self.assertGreaterEqual(echo, guard, 'in-flight echo must be identified before committing a new revision')
+        self.assertLess(echo, replay)
+        self.assertNotIn('++s.revision', setter[echo:replay])
+        self.assertIn('ks999_invalidateHomeChannelCatalog();', setter[replay:setter.index('if (!replay) {', replay)])
         self.assertRegex(setter[replay:], r'if\s*\(!replay\)\s*\{\s*'
                          r's\.full\s*=\s*input;\s*s\.stamps\s*=\s*stamps;\s*\}')
         self.assertEqual(setter[guard:].count('ks999_invalidateHomeChannelCatalog('), 1)
@@ -94,7 +97,8 @@ class SourceContract(unittest.TestCase):
         self.assertLess(guard, setter.index('ROrigSet(config, selector, outgoing);'))
         for field in ('full', 'stamps'):
             self.assertEqual(len(re.findall(r'\bs\.' + field + r'\s*=(?!=)', setter)), 1)
-        self.assertIn('if (!replay && !s.processing', setter[replay:])
+        self.assertIn('BOOL nested = s.processing || s.ownDepth || s.updateDepth || s.nativeDepth || RUpdateDepth;', setter)
+        self.assertIn('if (!replay && !nested && RIdle(s)', setter[replay:])
         self.assertIn('cubePageSubId', SRC)
         self.assertIn('NSPointerFunctionsWeakMemory', SRC)
 
@@ -112,7 +116,8 @@ class SourceContract(unittest.TestCase):
         self.assertIn('!config || [RRetiredConfigs containsObject:config]', body('RBind'))
         self.assertIn('@catch (__unused NSException *exception)', body('RRefreshState'))
         setter = body('RSetChildren')
-        tail = setter[setter.index('if (directOwn || !s || s.lost) return;'):]
+        tail = setter[setter.index('if (directOwn || !s || s.lost)'):]
+        self.assertIn('@finally { s.projection = nil; }', tail)
         self.assertIn('@try', tail)
         self.assertIn('@catch (__unused NSException *exception)', tail)
         self.assertNotIn('@throw', tail)
@@ -128,6 +133,23 @@ class SourceContract(unittest.TestCase):
         self.assertIn('@finally { RLose(s); }', finish)
         self.assertIn('s.protectionFailed', body('RRefreshOnce'))
         self.assertIn('!s.protectionFailed', body('RSetChildren'))
+
+    def test_no_false_applied_record_before_write_or_after_failed_rollback(self):
+        refresh, setter, finish = body('RRefreshOnce'), body('RSetChildren'), body('RFinish')
+        self.assertIn('s.projection = plan;', refresh)
+        self.assertIn('s.projection = plan;', setter)
+        self.assertNotIn('s.applied = plan', refresh)
+        self.assertNotIn('s.applied = outgoing', setter)
+        self.assertNotIn('s.processing =', SRC)
+        self.assertLess(setter.index('ROrigSet(config, selector, outgoing);'), setter.index('s.applied = actual;'))
+        self.assertIn('RSame(actual, outgoing)', setter)
+        rollback = finish[finish.index('s.protectionFailed = YES;'):]
+        self.assertLess(rollback.index('s.applied = nil;'), rollback.index('RPut(s, s.full);'))
+        self.assertNotIn('s.applied = sent', rollback)
+        post = rollback[rollback.index('RPut(s, s.full);'):]
+        for token in ('RFullValid(s)', 'RCoherent(s, s.full, &restored)', 'RProtected(s, before)',
+                      'restored == previous', 's.revision == revision', '!s.lost'):
+            self.assertLess(post.index(token), post.index('s.applied = s.full;'))
 
     def test_observer_once_and_tail_bounded(self):
         self.assertEqual(SRC.count('addObserverForName:'), 1)
@@ -184,17 +206,24 @@ class Model:
 
     def native(self, children, own=False):
         children = tuple(children)
+        revision = None
         if not own and not self.lost and not self.protection_failed:
             if not self.valid(children): self.lost = True
+            elif self.processing and same(children, self.processing):
+                self.pending = True
             else:
                 replay = same(children, self.applied) and not same(children, self.full)
+                self.processing = False
                 self.rev += 1
+                revision = self.rev
                 if not replay: self.full, self.stamps = children, self.stamp(children)
-                self.applied = children; self.pending = True
+                self.pending = True
         self.orig += 1
         self.bind_native(children)
         if self.callback:
             callback, self.callback = self.callback, None; callback(self)
+        if revision == self.rev and not self.lost and same(self.current, children):
+            self.applied = self.current
 
     def refresh_once(self):
         if self.lost or self.protection_failed:
@@ -207,23 +236,30 @@ class Model:
             self.pending = True; return
         self.pending = False; plan = self.plan()
         if same(plan, self.current): self.applied = plan; return
-        before = self.geometry; rev = self.rev = self.rev + 1
-        self.processing = True; self.own += 1; self.applied = plan
+        before, previous = self.geometry, self.selected
+        rev = self.rev = self.rev + 1
+        self.processing = plan; self.own += 1
         self.writes += 1; self.native(plan, own=True)
         self.own -= 1; self.processing = False
         if self.rev != rev: return
         if not self.lease() or not same(self.current, plan): self.lost = True; return
-        if self.geometry != before:
-            self.protection_failed = True
-            try:
-                if not self.busy and self.root_selected:
-                    self.own += 1
-                    try:
-                        self.writes += 1; self.native(self.full, own=True)
-                    finally:
-                        self.own -= 1
-            finally:
-                self.lost = True; self.pending = False
+        retained = previous in {c.page for c in plan}
+        if self.geometry == before and (not retained or previous == self.selected):
+            self.applied = plan; return
+        self.protection_failed = True
+        self.applied = None
+        try:
+            if not self.busy and self.root_selected and not same(plan, self.full):
+                self.own += 1
+                try:
+                    self.writes += 1; self.native(self.full, own=True)
+                    if (self.lease() and same(self.current, self.full) and self.geometry == before
+                            and previous == self.selected and self.rev == rev):
+                        self.applied = self.full
+                finally:
+                    self.own -= 1
+        finally:
+            self.lost = True; self.pending = False
 
     def refresh(self):
         try:
@@ -310,6 +346,43 @@ class EventModel(unittest.TestCase):
     def test_equivalent_protected_button_replacement_allowed(self):
         m = Model(); m.hidden = {4}; m.callback = lambda s: setattr(s, 'button', object())
         m.refresh(); self.assertFalse(m.lost); self.assertNotIn(4, m.ids())
+
+    def test_echo_must_not_skip_protection_or_claim_early_success(self):
+        m = Model(); m.hidden = {12, 55}; baseline = m.geometry
+        observed = []
+        def echo(s):
+            observed.append((s.applied, s.current, s.rev))
+            s.native(s.current)
+            observed.append((s.applied, s.current, s.rev))
+            s.geometry = (False, 1, (20, 0, 32, 32))
+            s.callback = lambda n: setattr(n, 'geometry', baseline)
+        m.callback = echo; m.refresh()
+        self.assertEqual(observed, [(m.full, m.full[1:4], 2)] * 2)
+        self.assertTrue(m.lost and m.protection_failed)
+        self.assertEqual(m.applied, m.full)
+        self.assertEqual((m.current, m.writes, m.orig), (m.full, 2, 3))
+        self.assertEqual(m.catalog(), ())
+
+    def test_successful_echo_commits_only_the_confirmed_subset(self):
+        m = Model(); m.hidden = {12, 55}; initial = m.full
+        m.callback = lambda s: s.native(s.current)
+        m.refresh()
+        self.assertEqual((m.full, m.applied, m.current), (initial, initial[1:4], initial[1:4]))
+        self.assertFalse(m.lost)
+        self.assertEqual((m.writes, m.orig, m.rev), (1, 2, 2))
+        m.hidden.clear(); m.refresh()
+        self.assertEqual((m.writes, m.applied), (2, initial))
+
+    def test_unconfirmed_rollback_does_not_report_a_plan(self):
+        for busy in (True, False):
+            m = Model(); m.hidden = {12, 55}
+            def change(state):
+                state.busy = busy
+                state.geometry = (True, 0, (0, 0, 32, 32))
+            m.callback = change; m.refresh()
+            self.assertTrue(m.lost)
+            self.assertIsNone(m.applied)
+            self.assertEqual(m.writes, 1 if busy else 2)
 
     def test_true_geometry_failure_rolls_back_once_and_stops(self):
         m = Model(); m.hidden = {4}; m.callback = lambda s: setattr(s, 'geometry', (False, 1, (20, 0, 32, 32)))

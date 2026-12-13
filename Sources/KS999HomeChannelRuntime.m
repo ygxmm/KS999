@@ -1,4 +1,5 @@
 #import "KS999HomeChannelRuntime.h"
+#import "KS999HomeChannelButtons.h"
 #import "KS999HomeChannelPreferences.h"
 #import "KS999HomeChannelDirectory.h"
 #import "KS999HomeChannelPolicy.h"
@@ -18,11 +19,14 @@
 @property(nonatomic, weak) id config;
 @property(nonatomic, copy) NSArray *full;       // shallow; original children only
 @property(nonatomic, copy) NSArray *stamps;     // immutable IDs/subIDs, never VCs
-@property(nonatomic, copy) NSArray *applied;    // ordered object-identity sequence
+@property(nonatomic, copy) NSArray *applied;    // native readback, not a pending plan
+@property(nonatomic, copy) NSArray *projection; // scoped to the current native call
+@property(nonatomic, readonly) BOOL processing;
 @property(nonatomic) NSUInteger revision, ownDepth, updateDepth, nativeDepth;
-@property(nonatomic) BOOL lost, pending, processing, enteringOwn, protectionFailed;
+@property(nonatomic) BOOL lost, pending, enteringOwn, protectionFailed;
 @end
 @implementation KS999HCRState
+- (BOOL)processing { return self.projection != nil; }
 @end
 
 static NSMapTable<UIViewController *, KS999HCRState *> *RStates;
@@ -198,15 +202,11 @@ static BOOL RCoherent(KS999HCRState *s, NSArray *children, long long *selectedOu
 
 // Compare protected roles by semantics and true screen coordinates, not pointer.
 // Native is allowed to replace equivalent menu/search button instances.
-static NSArray *RButtons(UIView *top, NSString *role, NSMutableSet *seen) {
-    id raw = RGet(top, role);
-    if (![raw isKindOfClass:NSArray.class] || [raw count] > 8) return nil;
+static NSArray *RButtons(UIView *top, NSArray *raw, NSArray *items, NSMutableSet *seen) {
     NSMutableArray *result = [NSMutableArray array];
-    id edit = RGet(top, @"editBtn"); NSArray *items = RGet(top, @"viewItems");
-    if (![items isKindOfClass:NSArray.class]) return nil;
     UIWindow *window = top.window; if (!window) return nil;
     for (id value in raw) {
-        if (![value isKindOfClass:UIView.class] || value == edit || !RUnder(value, top)) return nil;
+        if (![value isKindOfClass:UIView.class] || !RUnder(value, top)) return nil;
         UIView *view = value;
         NSValue *pointer = [NSValue valueWithNonretainedObject:view];
         if ([seen containsObject:pointer]) return nil;
@@ -235,8 +235,13 @@ static NSDictionary *RProtection(KS999HCRState *s) {
     NSMutableArray *controllers = [NSMutableArray array];
     for (UIViewController *child in s.root.childViewControllers)
         [controllers addObject:[NSValue valueWithNonretainedObject:child]];
+    UIView *top = s.top;
+    NSArray *items = RGet(top, @"viewItems"), *rawLeft = RGet(top, @"leftButtons");
+    NSArray *peers = ks999_homeChannelProtectedRight(top, RGet(top, @"editBtn"), items,
+                                                      rawLeft, RGet(top, @"rightButtons"));
+    if (!peers) return nil;
     NSMutableSet *seen = [NSMutableSet set];
-    NSArray *left = RButtons(s.top, @"leftButtons", seen), *right = RButtons(s.top, @"rightButtons", seen);
+    NSArray *left = RButtons(top, rawLeft, items, seen), *right = RButtons(top, peers, items, seen);
     if (!left || !right) return nil;
     return @{@"window": s.top.window, @"rootConfig": cfg, @"rootChildren": [rootChildren copy],
              @"controllers": [controllers copy], @"left": left, @"right": right};
@@ -299,18 +304,20 @@ static void RFinish(KS999HCRState *s, NSUInteger revision, NSArray *sent,
     if (!RLease(s) || !RFullValid(s) || !RSame(RGet(s.config, @"childrenConfig"), sent)) { RLose(s); return; }
     long long selected = 0;
     BOOL valid = RCoherent(s, sent, &selected) && RProtected(s, before) && (!preserve || selected == previous);
-    if (valid) { s.applied = [sent copy]; return; }
-    // Failure belongs to this binding, not to one setter revision. A nested
-    // same-full replay during rollback cannot turn failed geometry into a new
-    // protection baseline. A replacement binding has its own independent state.
+    if (s.revision != revision || s.lost) return;
+    if (valid) { s.applied = sent; return; }
+    // Quarantine this binding. Only a verified native readback can be recorded
+    // after rollback. Neither outcome grants permission for another write.
     s.protectionFailed = YES;
+    s.applied = nil;
     @try {
-        if (RIdle(s) && s.revision == revision && RFullValid(s) &&
-            RSame(RGet(s.config, @"childrenConfig"), sent)) {
-            s.applied = [sent copy];
+        if (RIdle(s) && RFullValid(s) && RSame(RGet(s.config, @"childrenConfig"), sent) &&
+            !s.lost && s.revision == revision && !RSame(sent, s.full)) {
             RPut(s, s.full);
-            // Observe only; never rebase or retry after this attempted rollback.
-            if (s.revision == revision) (void)RProtected(s, before);
+            long long restored = 0;
+            if (RFullValid(s) && RCoherent(s, s.full, &restored) && RProtected(s, before) &&
+                (!RContainsPage(s.full, previous) || restored == previous) &&
+                !s.lost && s.revision == revision) s.applied = s.full;
         }
     } @finally { RLose(s); }
 }
@@ -363,12 +370,12 @@ static void RRefreshOnce(KS999HCRState *s) {
     if (RSame(plan, current)) { s.applied = current; return; }
     NSDictionary *before = RProtection(s); if (!before) { RLose(s); return; }
     NSUInteger revision = ++s.revision;
-    s.processing = YES; s.applied = plan;
+    s.projection = plan;
     @try {
         RPut(s, plan);
         RFinish(s, revision, plan, before, selected, RContainsPage(plan, selected));
     } @catch (NSException *exception) { RLose(s); @throw exception; }
-    @finally { s.processing = NO; }
+    @finally { s.projection = nil; }
 }
 
 static void RRefreshState(KS999HCRState *s) {
@@ -425,7 +432,7 @@ static void RSetChildren(id config, SEL selector, id input) {
     @try {
         s = RFindConfig(config);
         if (s && s.ownDepth && s.enteringOwn) {
-            // Only the immediate own call; nested native input gets a revision.
+            // The immediate own call is distinct from any nested native input.
             s.enteringOwn = NO; directOwn = YES;
         }
         if (!s) { RDiscover(NO); s = RFindConfig(config); }
@@ -434,43 +441,61 @@ static void RSetChildren(id config, SEL selector, id input) {
         if (!directOwn && s && (s.lost || s.protectionFailed)) ks999_invalidateHomeChannelCatalog();
         if (!directOwn && s && !s.lost && !s.protectionFailed) {
             if (!RLease(s)) RLose(s);
-            else {
+            else if (s.processing && RSame(input, s.projection)) {
+                // Synchronous echo of the in-flight list belongs to the same
+                // transaction. Its outer finish must still check protection.
+                s.pending = YES;
+            } else {
                 NSArray *stamps = RStamps(input, config);
                 if (!stamps) RLose(s);
                 else {
                     BOOL replay = RSame(input, s.applied) && !RSame(input, s.full);
-                    // Replays can still update titles on shared native objects.
-                    // Nested replays during our own projection are not new input.
-                    if (!replay || !s.ownDepth) ks999_invalidateHomeChannelCatalog();
+                    // Only the current outer transaction may project a list.
+                    BOOL nested = s.processing || s.ownDepth || s.updateDepth || s.nativeDepth || RUpdateDepth;
+                    s.projection = nil;
+                    ks999_invalidateHomeChannelCatalog();
                     revision = ++s.revision; s.pending = YES;
                     if (!replay) {
                         s.full = input; s.stamps = stamps;
                     }
                     // A replay of applied is never a new full and is passed as-is.
-                    if (!replay && !s.processing && !s.ownDepth && !s.updateDepth && !s.nativeDepth && !RUpdateDepth &&
-                        RIdle(s) && RCoherent(s, RGet(config, @"childrenConfig"), &previous)) {
+                    if (!replay && !nested && RIdle(s) && RCoherent(s, RGet(config, @"childrenConfig"), &previous)) {
                         NSArray *plan = RPlan(s, previous);
                         if (plan && !RSame(plan, input)) {
                             before = RProtection(s);
-                            if (before) { outgoing = plan; enhanced = YES; s.processing = YES; s.pending = NO; }
+                            if (before && !s.lost && s.revision == revision) {
+                                outgoing = plan; enhanced = YES; s.projection = plan; s.pending = NO;
+                            }
                         }
                     }
-                    s.applied = outgoing;
                 }
             }
         }
     } @catch (__unused NSException *exception) {
-        if (s) { s.processing = NO; RLose(s); }
+        if (s) { if (enhanced) s.projection = nil; RLose(s); }
         outgoing = input; enhanced = NO;
     }
     // ORIGINAL boundary: exactly one call; native exceptions propagate intact.
     if (s) ++s.nativeDepth;
     @try { ROrigSet(config, selector, outgoing); }
-    @catch (NSException *exception) { if (s) RLose(s); @throw exception; }
-    @finally { if (s) --s.nativeDepth; if (enhanced) s.processing = NO; }
-    if (directOwn || !s || s.lost) return;
+    @catch (NSException *exception) {
+        if (enhanced) s.projection = nil;
+        if (s) RLose(s);
+        @throw exception;
+    }
+    @finally { if (s) --s.nativeDepth; }
+    if (directOwn || !s || s.lost) {
+        if (enhanced) s.projection = nil;
+        return;
+    }
     @try {
-        if (enhanced) RFinish(s, revision, outgoing, before, previous, RContainsPage(outgoing, previous));
+        if (enhanced) {
+            @try { RFinish(s, revision, outgoing, before, previous, RContainsPage(outgoing, previous)); }
+            @finally { s.projection = nil; }
+        } else if (revision && s.revision == revision) {
+            NSArray *actual = RGet(config, @"childrenConfig");
+            if (s.revision == revision && !s.lost && RSame(actual, outgoing)) s.applied = actual;
+        }
         if (s.pending && !s.ownDepth && !s.updateDepth && !s.nativeDepth && !RUpdateDepth) RRefreshState(s);
         if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
     } @catch (__unused NSException *exception) { RLose(s); }

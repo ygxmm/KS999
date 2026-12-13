@@ -1,6 +1,7 @@
 #import "KS999HomeChannelSort.h"
 #import "KS999HomeChannelPreferences.h"
 #import <UIKit/UIKit.h>
+#import "KS999HomeChannelButtons.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <substrate.h>
@@ -71,13 +72,10 @@ static BOOL HCSUnder(UIView *view, UIView *top) {
         if (view == top) return YES;
     return NO;
 }
-static BOOL HCSUnaliased(UIView *top, UIView *edit) {
-    for (NSString *name in @[@"leftButtons", @"rightButtons"]) {
-        id values = HCSGet(top, name);
-        if (![values isKindOfClass:NSArray.class] || [values count] > 32) return NO;
-        for (id value in values) if (value == edit) return NO;
-    }
-    return YES;
+static BOOL HCSEditRoleValid(UIView *top, UIView *edit) {
+    // Native editBtn may join rightButtons. An empty protected list is valid.
+    return ks999_homeChannelProtectedRight(top, edit, HCSGet(top, @"viewItems"),
+        HCSGet(top, @"leftButtons"), HCSGet(top, @"rightButtons")) != nil;
 }
 // Loaded/offscreen ownership is sufficient for RETURN, never for fresh hiding.
 static BOOL HCSOwner(UIView *top, UIViewController **outBox, UIViewController **outRoot, id *outConfig) {
@@ -102,7 +100,7 @@ static BOOL HCSLease(KS999HCSortState *s) {
     UIView *top = s.top, *edit = s.edit, *parent = s.parent;
     UIViewController *box = nil, *root = nil; id config = nil;
     return top && edit && parent && edit.superview == parent && HCSUnder(edit, top) &&
-        HCSGet(top, @"editBtn") == edit && HCSUnaliased(top, edit) &&
+        HCSGet(top, @"editBtn") == edit && HCSEditRoleValid(top, edit) &&
         HCSOwner(top, &box, &root, &config) && box == s.box && root == s.root && config == s.config;
 }
 static void HCSLose(KS999HCSortState *s) { s.owned = NO; s.blocked = YES; }
@@ -154,7 +152,7 @@ static void HCSPass(KS999HCSortState *s, NSUInteger revision) {
     if (!HCSOwner(top, &box, &root, &config)) return;
     UIView *edit = HCSGet(top, @"editBtn");
     if (![edit isKindOfClass:UIView.class] || !edit.superview || !HCSUnder(edit, top) ||
-        !HCSUnaliased(top, edit) || HCSGet(root, @"selectedVC") != box ||
+        !HCSEditRoleValid(top, edit) || HCSGet(root, @"selectedVC") != box ||
         !top.window || box.viewIfLoaded.window != top.window ||
         root.viewIfLoaded.window != top.window) return;
     BOOL baseline = edit.hidden;
@@ -200,7 +198,7 @@ static void HCSCompleteNative(KS999HCSortState *s) {
     BOOL valid = HCSOwner(top, &box, &root, &config);
     UIView *edit = HCSGet(top, @"editBtn");
     valid = valid && [edit isKindOfClass:UIView.class] && edit.superview &&
-        HCSUnder(edit, top) && HCSUnaliased(top, edit);
+        HCSUnder(edit, top) && HCSEditRoleValid(top, edit);
     if (!HCSCurrent(s, revision)) { s.pending = YES; return; }
     if (!valid) { HCSLose(s); return; }
     s.blocked = NO; s.pending = NO;
@@ -246,7 +244,7 @@ BOOL ks999_installHomeChannelSortHooks(void) {
     // Whole-group ABI gate before the first hook; never patch UIView globally.
     for (NSUInteger i = 0; i < 3; ++i)
         if (!HCSABI(top, sel_registerName(names[i]), "v16@0:8")) return NO;
-    for (NSString *name in @[@"boxVC", @"editBtn", @"leftButtons", @"rightButtons"])
+    for (NSString *name in @[@"boxVC", @"editBtn", @"viewItems", @"leftButtons", @"rightButtons"])
         if (!HCSABI(top, NSSelectorFromString(name), "@16@0:8")) return NO;
     HCSStates = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
                                      valueOptions:NSPointerFunctionsStrongMemory];

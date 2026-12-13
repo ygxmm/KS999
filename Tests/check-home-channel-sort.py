@@ -41,14 +41,29 @@ class SourceContract(unittest.TestCase):
             self.assertNotIn(forbidden, CODE)
         self.assertNotRegex(CODE, r'\b(?:dispatch_after|NSTimer|CADisplayLink)\b')
 
-    def test_weak_lease_and_no_alias(self):
+    def test_weak_lease_and_edit_identity(self):
         for field in ('top', 'edit', 'parent', 'box', 'root'):
             self.assertRegex(CODE, r'@property\(nonatomic, weak\) [^;]+\*' + field + ';')
         self.assertIn('NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality', CODE)
-        for guard in ('edit.superview == parent', 'HCSGet(top, @"editBtn") == edit',
-                      'box == s.box && root == s.root && config == s.config',
-                      '@"leftButtons", @"rightButtons"', 'value == edit'):
-            self.assertIn(guard, CODE)
+        lease = CODE[CODE.index('static BOOL HCSLease'):CODE.index('static void HCSLose')]
+        for guard in ('edit.superview == parent', 'HCSGet(top, @"editBtn") == edit && HCSEditRoleValid(top, edit)',
+                      'box == s.box && root == s.root && config == s.config'):
+            self.assertIn(guard, lease)
+
+    def test_shared_edit_role(self):
+        self.assertIn('#import "KS999HomeChannelButtons.h"', CODE)
+        self.assertNotIn('HCSUnaliased', CODE)
+        self.assertEqual(CODE.count('ks999_homeChannelProtectedRight('), 1)
+        self.assertIn('return ks999_homeChannelProtectedRight(top, edit, HCSGet(top, @"viewItems"), '
+                      'HCSGet(top, @"leftButtons"), HCSGet(top, @"rightButtons")) != nil;',
+                      ' '.join(CODE.split()))
+        gate = CODE[CODE.index('BOOL ks999_installHomeChannelSortHooks'):CODE.index('MSHookMessageEx(')]
+        self.assertIn('@[@"boxVC", @"editBtn", @"viewItems", @"leftButtons", @"rightButtons"]', gate)
+        self.assertIn('if (!HCSABI(top, NSSelectorFromString(name), "@16@0:8")) return NO;', gate)
+        self.assertEqual(CODE.count('HCSEditRoleValid(top, edit)'), 3)
+        apply = CODE[CODE.index('static void HCSPass'):CODE.index('static void HCSTail')]
+        self.assertIn('UIView *edit = HCSGet(top, @"editBtn");', apply)
+        self.assertIn('!HCSEditRoleValid(top, edit) ||', apply)
 
     def test_retire_and_publish_before_dispatch(self):
         ret = CODE[CODE.index('static void HCSReturn'):CODE.index('static void HCSPass')]
@@ -76,7 +91,8 @@ class SourceContract(unittest.TestCase):
         complete = CODE[CODE.index('static void HCSCompleteNative'):CODE.index('static void HCSWrap')]
         self.assertIn('++s.revision', complete)
         self.assertIn('HCSOwner(top, &box, &root, &config)', complete)
-        self.assertIn('HCSUnaliased(top, edit)', complete)
+        self.assertIn('UIView *edit = HCSGet(top, @"editBtn");', complete)
+        self.assertIn('HCSUnder(edit, top) && HCSEditRoleValid(top, edit)', complete)
 
     def test_native_exception_identity_at_every_enhancement_boundary(self):
         self.assertIn('static __thread void *HCSExceptionScopes;', CODE)
@@ -123,12 +139,23 @@ class Top:
         self.parent = View()
         self.edit = View(self.parent)
         self.box, self.root, self.config = View(), View(), View()
-        self.left, self.right = View(), View()
-        self.channels = [object(), object(), object()]
+        self.menu, self.search = View(self.parent), View(self.parent)
+        self.left, self.right = [self.menu], [self.search]
+        self.channels = [View(self.parent) for _ in range(3)]
         self.menu_search_geometry = (1, 2, 3, 4)
         self.owner = True
         self.visible = True
         self.selected = True
+
+    def protected_right(self, edit):
+        # Model the classifier's result using known fixture identities.
+        if edit is not self.edit or edit is self.search:
+            return None
+        if any(item is edit for item in self.left + self.channels):
+            return None
+        if edit in self.right and (self.right.count(edit) != 1 or self.right.count(self.search) != 1):
+            return None
+        return [item for item in self.right if item is not edit]
 
 
 class FakeSort:
@@ -175,7 +202,7 @@ class FakeSort:
         edit, parent, box, root, config = [r() for r in self.binding]
         return bool(edit and parent and t.owner and t.edit is edit and edit.parent is parent
                     and t.box is box and t.root is root and t.config is config
-                    and edit is not t.left and edit is not t.right)
+                    and t.protected_right(edit) is not None)
 
     def restore(self, rev):
         if not self.owned:
@@ -203,7 +230,7 @@ class FakeSort:
         t = self.top()
         if not t or not t.owner or not t.selected or not t.visible or not t.edit.parent:
             return
-        if t.edit is t.left or t.edit is t.right or t.edit.hidden:
+        if t.protected_right(t.edit) is None or t.edit.hidden:
             return
         self.binding = tuple(weakref.ref(v) for v in (t.edit, t.edit.parent, t.box, t.root, t.config))
         self.baseline = t.edit.hidden
@@ -244,7 +271,7 @@ class FakeSort:
     def complete_native(self):
         self.revision += 1
         t = self.top()
-        if not t or not t.owner or not t.edit.parent or t.edit is t.left or t.edit is t.right:
+        if not t or not t.owner or not t.edit.parent or t.protected_right(t.edit) is None:
             self.lose()
             return
         self.blocked = self.pending = False
@@ -304,7 +331,43 @@ class IndependentFakeModel(unittest.TestCase):
         self.assertEqual(self.s.native_calls, 1)
         self.assertEqual(self.t.channels, channels)
         self.assertEqual(self.t.menu_search_geometry, protected)
-        self.assertEqual(self.t.left.writes + self.t.right.writes, [])
+        self.assertEqual(self.t.menu.writes + self.t.search.writes, [])
+
+    def test_edit_migrates_to_right_then_back_under_native_callbacks(self):
+        t, s = self.t, self.s
+        def shrink():
+            t.right = [t.search, t.edit]
+            t.edit.parent = t.parent
+        strip = View(t.parent)
+        def expand():
+            t.right = [t.search]
+            t.edit.parent = strip
+        expand()
+        s.pref(True)
+        s.native(shrink)
+        self.assertTrue(t.edit.hidden and s.owned)
+        s.pref(False)
+        self.assertFalse(t.edit.hidden or s.owned)
+        s.pref(True)
+        s.native(expand)
+        self.assertTrue(t.edit.hidden and s.owned)
+        s.pref(False)
+        self.assertEqual(t.edit.writes, [True, False, True, False] * 2)
+        self.assertEqual(t.menu.writes + t.search.writes, [])
+
+    def test_no_sort_write_for_unproven_role(self):
+        for role in ('duplicate', 'missing_search', 'title', 'search'):
+            with self.subTest(role=role):
+                t = Top()
+                s = FakeSort(t)
+                if role == 'duplicate': t.right += [t.edit, t.edit]
+                elif role == 'missing_search': t.right = [t.edit]
+                elif role == 'title': t.channels.append(t.edit)
+                else: t.edit = t.search
+                s.pref(True)
+                s.native()
+                self.assertEqual(t.edit.writes, [])
+                self.assertTrue(s.blocked)
 
     def test_native_baseline_already_hidden_no_write(self):
         self.t.edit.hidden = True
@@ -343,7 +406,7 @@ class IndependentFakeModel(unittest.TestCase):
                 self.assertTrue(s.blocked)
 
     def test_alias_roles_rejected(self):
-        self.t.left = self.t.edit
+        self.t.left = [self.t.edit]
         self.s.pref(True)
         self.assertEqual(self.t.edit.writes, [])
 
