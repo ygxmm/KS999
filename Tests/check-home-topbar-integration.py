@@ -40,6 +40,13 @@ class Integration(unittest.TestCase):
             self.assertIn(name,h);self.assertIn(name,s)
         self.assertIn('#import "KS999HomeTopBar.h"',M)
         self.assertIn('#import "KS999HomeTopBar.h"',V)
+    def test_public_functions_keep_c_linkage_for_logos(self):
+        h=(P/'Sources/KS999HomeTopBar.h').read_text()
+        for declaration in ('BOOL ks999_installHomeTopBarHooks(void);',
+                            'void ks999_refreshHomeTopBars(void);',
+                            'void ks999_refreshHomeTopBarForController(UIViewController *controller);'):
+            self.assertIn('FOUNDATION_EXPORT '+declaration,h)
+            self.assertNotRegex(h,r'(?m)^'+re.escape(declaration))
     def test_documented_scope_and_limitations(self):
         r=(P/'README.md').read_text()
         for word in ['精简首页频道','当前选中的频道','水平居中','排序按钮','不是正式二进制安装验收','独立默认关闭']:
