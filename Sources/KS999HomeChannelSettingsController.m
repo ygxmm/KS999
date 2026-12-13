@@ -309,7 +309,7 @@
     if (![cell isKindOfClass:KS999HomeChannelCell.class] || cell.accessoryView != sender ||
         cell.bindingGeneration != self.bindingGeneration || cell.sortBinding != sender.sortBinding ||
         !cell.window || cell.window != self.viewIfLoaded.window || sender.window != cell.window ||
-        table.window != cell.window || table.delegate != self || table.dataSource != self ||
+        table.window != cell.window || table.delegate != self ||
         ![sender isDescendantOfView:cell] || ![cell isDescendantOfView:table]) return;
     NSIndexPath *path = [table indexPathForCell:cell];
     if (!path || [table cellForRowAtIndexPath:path] != cell) return;

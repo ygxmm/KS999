@@ -4,6 +4,7 @@ from itertools import product
 from pathlib import Path
 import re
 import unittest
+from weakref import proxy
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = (ROOT / 'Sources/KS999SettingsController.m').read_text()
@@ -223,6 +224,13 @@ class ExistingPageContracts(unittest.TestCase):
         self.assertIn('KS999HomeChannelSwitch *toggle = [KS999HomeChannelSwitch new];', bind)
         self.assertIn('bindingGeneration = self.bindingGeneration', bind)
 
+    def test_switch_writes_do_not_depend_on_data_source_identity(self):
+        changed = body(PAGE, '- (void)ks999_switchChanged:')
+        # UIKit can wrap the data source while the controller remains the delegate.
+        assert_absent(self, 'dataSource', changed)
+        self.assertEqual(changed.count('ks999_setHomeChannelHidden('), 1)
+        self.assertEqual(changed.count('ks999_setHomeChannelSortHidden('), 1)
+
     def test_sender_table_window_page_navigation_and_catalog_guards(self):
         changed = body(PAGE, '- (void)ks999_switchChanged:')
         for guard in ('!NSThread.isMainThread', '![self ks999_isCurrentPage]', '!sender.enabled',
@@ -230,8 +238,8 @@ class ExistingPageContracts(unittest.TestCase):
                       'cell.accessoryView != sender', 'cell.bindingGeneration != self.bindingGeneration',
                       'cell.sortBinding != sender.sortBinding', 'cell.window != self.viewIfLoaded.window',
                       'sender.window != cell.window', 'table.window != cell.window', 'table.delegate != self',
-                      'table.dataSource != self', '![sender isDescendantOfView:cell]',
-                      '![cell isDescendantOfView:table]', '[table cellForRowAtIndexPath:path] != cell'):
+                      '![sender isDescendantOfView:cell]', '![cell isDescendantOfView:table]',
+                      '[table indexPathForCell:cell]', '[table cellForRowAtIndexPath:path] != cell'):
             self.assertLess(changed.index(guard), changed.index('ks999_setHomeChannelSortHidden(desired)'))
         for guard in ('[cell.channelID isEqualToString:identifier]',
                       'self.catalog[(NSUInteger)path.row][@"id"]', '![latest isEqualToArray:self.catalog]',
@@ -336,6 +344,8 @@ class FakePage:
         self.generation = 1
         self.cells = []
         self.main = self.current = self.window = self.table = self.navigation = True
+        self.delegate = self.data_source = self
+        self.table_window = self.window
         self.visible = False
         self.invalidated = False
         self.section_reloads = self.full_reloads = self.requests = 0
@@ -345,6 +355,7 @@ class FakePage:
     def bind(self, cell, identifier=None, sort=False):
         cell.clear()
         toggle = FakeSwitch(self, cell, identifier, sort)
+        toggle.window = cell.window = self.table_window
         cell.toggle, cell.identifier = toggle, identifier
         cell.sort, cell.generation = sort, self.generation
         cell.row_identifier, cell.row_sort = identifier, sort
@@ -417,9 +428,11 @@ class FakePage:
         if not all((self.main, self.current, self.window, self.table, self.navigation)):
             return False
         cell = sender.cell
-        if not (sender.enabled and sender.owner is self and cell and cell.current and
-                sender.generation == self.generation == cell.generation and
-                cell.toggle is sender and cell.identifier == sender.identifier and cell.sort == sender.sort):
+        if not (self.delegate is self and sender.enabled and sender.owner is self and cell and cell.current and
+                sender.window is cell.window is self.table_window is self.window and
+                sender.generation == self.generation == cell.generation and cell.toggle is sender and
+                cell.row_identifier == cell.identifier == sender.identifier and
+                cell.row_sort == cell.sort == sender.sort):
             return False
         if sender.sort:
             if sender.identifier is not None:
@@ -442,6 +455,47 @@ class FakePage:
 
 
 class ExplicitBehaviorModelTests(unittest.TestCase):
+    def test_wrapped_data_source_saves_each_channel_and_sort_change_once(self):
+        prefs = FakePreferences(('4', '805'))
+        page = FakePage(prefs)
+        page.data_source = proxy(page)
+        self.assertIsNot(page.data_source, page)
+        self.assertIs(page.delegate, page)
+        page.view_did_appear()
+        channel = page.bind(FakeCell(), '4')
+        sort = page.bind(FakeCell(), sort=True)
+        expected = []
+        for desired in (True, False):
+            self.assertTrue(page.event(channel, desired))
+            expected.append(('channel', '4', desired))
+            self.assertEqual(prefs.writes, expected)
+            self.assertEqual(channel.on, desired)
+            self.assertEqual(prefs.hidden, {'4'} if desired else set())
+            self.assertTrue(page.event(sort, desired))
+            expected.append(('sort', desired))
+            self.assertEqual(prefs.writes, expected)
+            self.assertEqual(sort.on, desired)
+            self.assertEqual(prefs.sort, desired)
+
+    def test_wrapped_data_source_still_rejects_invalid_bindings(self):
+        for sort in (False, True):
+            prefs = FakePreferences(('4', '805'))
+            page, cell = FakePage(prefs), FakeCell()
+            page.data_source = proxy(page)
+            page.view_did_appear()
+            sender = page.bind(cell, None if sort else '4', sort)
+            for target, field, invalid in ((page, 'delegate', object()), (cell, 'current', False),
+                                           (sender, 'generation', 0), (cell, 'generation', 0),
+                                           (sender, 'window', object()), (cell, 'window', object()),
+                                           (page, 'table_window', object()), (sender, 'owner', object()),
+                                           (cell, 'identifier', '805'), (cell, 'row_identifier', '805')):
+                with self.subTest(sort=sort, target=type(target).__name__, field=field):
+                    original = getattr(target, field)
+                    setattr(target, field, invalid)
+                    self.assertFalse(page.event(sender, True))
+                    self.assertEqual(prefs.writes, [])
+                    setattr(target, field, original)
+
     def test_cached_confirmed_page_uses_snapshot_and_never_refetches_on_return_or_write(self):
         prefs = FakePreferences()
         page, cell = FakePage(prefs), FakeCell()
@@ -554,6 +608,7 @@ class ExplicitBehaviorModelTests(unittest.TestCase):
         for replacement, confirmed in ((('805', '701'), True), (('805',), True), (('701', '805'), False)):
             prefs = FakePreferences(('701', '805'))
             page, cell = FakePage(prefs), FakeCell()
+            page.data_source = proxy(page)
             switch = page.bind(cell, '701')
             prefs.catalog, prefs.confirmed = replacement, confirmed
             self.assertFalse(page.event(switch, True))
