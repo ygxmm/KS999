@@ -27,6 +27,37 @@ def body(source, signature):
     raise AssertionError('unclosed ' + signature)
 
 
+class CatalogRetryTests(unittest.TestCase):
+    def test_empty_page_retries_provider(self):
+        refresh = body(PAGE, '- (void)ks999_refresh {')
+        self.assertIn('if (!self.catalog.count) [self ks999_scheduleCatalogRetry]', refresh)
+        retry = body(PAGE, '- (void)ks999_scheduleCatalogRetry {')
+        for token in ('dispatch_after(', 'dispatch_get_main_queue()', 'page.catalog.count', 'ks999_isCurrentPage', '[page ks999_refresh]', 'self.catalogAttempt >=', 'self.catalogAttempt += 1'):
+            self.assertIn(token, retry)
+
+    def test_cancel_and_reopen(self):
+        self.assertIn('self.catalogVisible = YES', body(PAGE, '- (void)viewDidAppear:'))
+        self.assertIn('self.catalogVisible = NO', body(PAGE, '- (void)viewWillDisappear:'))
+        self.assertIn('generation != page.bindingGeneration', body(PAGE, '- (void)ks999_scheduleCatalogRetry {'))
+
+    def test_tap_and_foreground(self):
+        self.assertIn('UIApplicationDidBecomeActiveNotification', PAGE)
+        for sig in ('- (void)ks999_catalogActive:', 'didSelectRowAtIndexPath:'):
+            self.assertIn('ks999_retryEmptyCatalog', body(PAGE, sig))
+        self.assertIn('self.catalogAttempt = 0', body(PAGE, '- (void)ks999_retryEmptyCatalog {'))
+
+    def test_v35_empty_then_five_model(self):
+        channels = ('12','2','3','4','55')
+        def replay(results, limit=5):
+            rows, calls = (), 0
+            for result in results:
+                if rows or calls >= limit: break
+                rows, calls = result, calls + 1
+            return rows, calls
+        self.assertEqual(replay([(),channels,()]), (channels,2))
+        self.assertEqual(replay([()]*8), ((),5))
+
+
 class SourceContracts(unittest.TestCase):
     def test_root_has_navigation_not_old_master_switch(self):
         for stale in ('homeTopBarCell', 'homeTopBarItem', 'homeTopBarHeight',
@@ -77,7 +108,7 @@ class SourceContracts(unittest.TestCase):
         self.assertIn('self.catalog = ks999_homeChannelCatalog() ?: @[];', PAGE)
         cell = body(PAGE, '- (UITableViewCell *)tableView:')
         for token in ('entry[@"id"]', 'entry[@"title"]', '@"隐藏频道排序按钮"',
-                      '@"暂未读取到首页频道，请打开首页后再返回"', 'return cell;',
+                      '@"暂未读取到首页频道，点此重试"', 'return cell;',
                       'ks999_isHomeChannelSortHidden()', 'ks999_isHomeChannelHidden(identifier)'):
             self.assertIn(token, cell)
         empty = body(cell, 'if (indexPath.section == 0 && self.catalog.count == 0)')

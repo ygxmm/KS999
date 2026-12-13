@@ -49,6 +49,9 @@
 @property (nonatomic, copy) NSArray<NSDictionary<NSString *, id> *> *catalog;
 @property (nonatomic) NSUInteger bindingGeneration;
 - (void)ks999_switchChanged:(KS999HomeChannelSwitch *)sender;
+@property(nonatomic, assign) BOOL catalogVisible;
+@property(nonatomic, assign) NSUInteger catalogAttempt;
+- (void)ks999_refresh;
 @end
 
 @implementation KS999HomeChannelSettingsController
@@ -85,6 +88,8 @@
     [self.tableView registerClass:KS999HomeChannelCell.class forCellReuseIdentifier:@"KS999HomeChannelCell"];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ks999_preferencesChanged:)
         name:KS999HomeChannelPreferencesDidChangeNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ks999_catalogActive:)
+        name:UIApplicationDidBecomeActiveNotification object:nil];
     [self ks999_applyPageAppearance];
 }
 - (BOOL)ks999_isCurrentPage {
@@ -109,6 +114,34 @@
     // The provider is the only catalog authority; no fallback names or indexes.
     self.catalog = ks999_homeChannelCatalog() ?: @[];
     [self.tableView reloadData];
+    if (!self.catalog.count) [self ks999_scheduleCatalogRetry];
+}
+- (void)ks999_scheduleCatalogRetry {
+    static const int64_t delays[] = {100, 300, 700, 1500, 2500};
+    if (!self.catalogVisible || self.catalogAttempt >= sizeof(delays) / sizeof(delays[0])) return;
+    NSUInteger generation = self.bindingGeneration;
+    int64_t delay = delays[self.catalogAttempt] * NSEC_PER_MSEC;
+    self.catalogAttempt += 1;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), dispatch_get_main_queue(), ^{
+        KS999HomeChannelSettingsController *page = weakSelf;
+        if (!page.catalogVisible || generation != page.bindingGeneration || page.catalog.count) return;
+        if ([page ks999_isCurrentPage]) [page ks999_refresh];
+        else [page ks999_scheduleCatalogRetry];
+    });
+}
+- (void)ks999_retryEmptyCatalog {
+    if (!self.catalogVisible || self.catalog.count || ![self ks999_isCurrentPage]) return;
+    self.catalogAttempt = 0;
+    [self ks999_refresh];
+}
+- (void)ks999_catalogActive:(NSNotification *)notification {
+    [self ks999_retryEmptyCatalog];
+}
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:NO];
+    if (tableView == self.tableView && indexPath.section == 0 && indexPath.row == 0)
+        [self ks999_retryEmptyCatalog];
 }
 - (void)ks999_preferencesChanged:(NSNotification *)notification {
     if (![notification.name isEqualToString:KS999HomeChannelPreferencesDidChangeNotification]) return;
@@ -141,7 +174,7 @@
     cell.textLabel.textColor = UIColor.labelColor;
     cell.accessibilityIdentifier = nil;
     if (indexPath.section == 0 && self.catalog.count == 0) {
-        cell.textLabel.text = @"暂未读取到首页频道，请打开首页后再返回";
+        cell.textLabel.text = @"暂未读取到首页频道，点此重试";
         cell.textLabel.textColor = UIColor.secondaryLabelColor;
         cell.accessibilityIdentifier = @"com.ygxmm.ks999.home-channel-empty";
         return cell; // No guessed channel and no switch in the empty state.
@@ -231,11 +264,14 @@
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     if (self.navigationController == self.managedNavigation && self.navigationController.topViewController == self && self.view.window) {
+        self.catalogVisible = YES;
+        self.catalogAttempt = 0;
         [self ks999_refresh]; // Also rebind after a cancelled interactive pop.
         [self.navigationController setNavigationBarHidden:NO animated:NO];
     }
 }
 - (void)viewWillDisappear:(BOOL)animated {
+    self.catalogVisible = NO;
     [super viewWillDisappear:animated];
     [self ks999_invalidateBindings];
     UINavigationController *navigation = self.managedNavigation;
