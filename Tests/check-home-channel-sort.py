@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""Local source contracts + INDEPENDENT FAKE MODEL, NOT Objective-C execution.
+No compiler, device, UI runtime, ctypes or production-behaviour claims.
+Run: python3 -B Tests/check-home-channel-sort.py
+"""
+from pathlib import Path
+import re
+import unittest
+import weakref
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = Path(sys.argv.pop(2)) if len(sys.argv) > 2 and sys.argv[1] == '--source' else ROOT / 'Sources/KS999HomeChannelSort.m'
+if len(sys.argv) > 1 and sys.argv[1] == '--source':
+    sys.argv.pop(1)
+M = SOURCE.read_text()
+H = (ROOT / 'Sources/KS999HomeChannelSort.h').read_text()
+CODE = re.sub(r'//[^\n]*|/\*.*?\*/', '', M, flags=re.S)
+
+
+class SourceContract(unittest.TestCase):
+    def test_exports(self):
+        for sig in ('BOOL ks999_installHomeChannelSortHooks(void)',
+                    'void ks999_refreshHomeChannelSorts(void)'):
+            self.assertIn('FOUNDATION_EXPORT ' + sig + ';', H)
+            self.assertIn(sig + ' {', M)
+
+    def test_exact_hooks_and_group_gate(self):
+        self.assertEqual(CODE.count('MSHookMessageEx('), 3)
+        self.assertIn('"updateEditButtonShowIfNeeded", "cubeBoxPageConfigChildrenUpdate", "didMoveToWindow"', CODE)
+        self.assertIn('"v16@0:8"', CODE)
+        self.assertLess(CODE.index('if (!HCSABI(top, sel_registerName(names[i])'), CODE.index('MSHookMessageEx('))
+        self.assertIn('object_getClass(obj) == cls', CODE)
+
+    def test_only_target_write(self):
+        writes = re.findall(r'(\w+)\.hidden\s*=(?!=)\s*([^;]+);', CODE)
+        self.assertEqual(writes, [('edit', 'baseline'), ('edit', 'YES')])
+        self.assertNotRegex(CODE, r'\.(?:alpha|frame|bounds|transform|contentOffset)\s*=')
+        for forbidden in ('setChildrenConfig:', 'setSelectedIndex:', 'gestureRecognizerShouldBegin:',
+                          'KS999HomeTopBar', 'ks999_isHomeTopBarSimplifiedEnabled', 'setTransform:', 'setFrame:'):
+            self.assertNotIn(forbidden, CODE)
+        self.assertNotRegex(CODE, r'\b(?:dispatch_after|NSTimer|CADisplayLink)\b')
+
+    def test_weak_lease_and_no_alias(self):
+        for field in ('top', 'edit', 'parent', 'box', 'root'):
+            self.assertRegex(CODE, r'@property\(nonatomic, weak\) [^;]+\*' + field + ';')
+        self.assertIn('NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality', CODE)
+        for guard in ('edit.superview == parent', 'HCSGet(top, @"editBtn") == edit',
+                      'box == s.box && root == s.root && config == s.config',
+                      '@"leftButtons", @"rightButtons"', 'value == edit'):
+            self.assertIn(guard, CODE)
+
+    def test_retire_and_publish_before_dispatch(self):
+        ret = CODE[CODE.index('static void HCSReturn'):CODE.index('static void HCSPass')]
+        self.assertLess(ret.index('s.owned = NO'), ret.index('edit.hidden = baseline'))
+        apply = CODE[CODE.index('static void HCSPass'):CODE.index('static void HCSTail')]
+        self.assertLess(apply.index('s.owned = YES'), apply.index('edit.hidden = YES'))
+        self.assertIn('if (!enabled || s.blocked) return;', apply)
+        self.assertIn('if (!HCSCurrent(s, revision) || !valid) return;', apply)
+
+    def test_native_once_per_path_and_no_catch(self):
+        wrap = CODE[CODE.index('static void HCSWrap'):CODE.index('static void HCSEdit')]
+        self.assertEqual(wrap.count('HCSCallNative(self, cmd, orig);'), 3)
+        self.assertEqual(CODE.count('orig(self, cmd);'), 1)  # Single typed dispatch helper.
+        self.assertIn('{ HCSCallNative(self, cmd, orig); return; }', wrap)
+        self.assertIn('HCSCallNative(self, cmd, orig);\n        return;', wrap)
+        self.assertIn('HCSEnhance(s, ^{ HCSReturn(s, revision); });', wrap)
+        self.assertIn('HCSCallNative(self, cmd, orig);\n        HCSEnhance', wrap)
+        self.assertIn('@finally { s.depth--; }', wrap)
+        self.assertIn('if (s.owned) HCSLose(s);', wrap)
+
+    def test_completed_outer_transaction_rebases(self):
+        wrap = CODE[CODE.index('static void HCSWrap'):CODE.index('static void HCSEdit')]
+        self.assertIn('HCSCompleteNative(s);', wrap)
+        self.assertNotIn('if (HCSCurrent(s, revision)) {', wrap)
+        complete = CODE[CODE.index('static void HCSCompleteNative'):CODE.index('static void HCSWrap')]
+        self.assertIn('++s.revision', complete)
+        self.assertIn('HCSOwner(top, &box, &root, &config)', complete)
+        self.assertIn('HCSUnaliased(top, edit)', complete)
+
+    def test_native_exception_identity_at_every_enhancement_boundary(self):
+        self.assertIn('static __thread void *HCSExceptionScopes;', CODE)
+        self.assertIn('scope.nativeException = e;', CODE)
+        self.assertIn('if (scope.nativeException == e) @throw;', CODE)
+        self.assertIn('scope.nativeException = nil;', CODE)
+        self.assertEqual(CODE.count('@catch (NSException *e)'), 2)
+        self.assertNotIn('@catch (__unused NSException *e)', CODE)
+        self.assertNotIn('exceptionWithName:', CODE)
+
+    def test_structural_return_selection_only_on_apply(self):
+        owner = CODE[CODE.index('static BOOL HCSOwner'):CODE.index('static KS999HCSortState *HCSState')]
+        apply = CODE[CODE.index('static void HCSPass'):CODE.index('static void HCSTail')]
+        self.assertNotIn('@"selectedVC"', owner)
+        self.assertNotIn('.window', owner)
+        self.assertIn('[root.childViewControllers containsObject:box]', owner)
+        self.assertIn('HCSGet(root, @"selectedVC") != box', apply)
+
+    def test_latest_pref_main_and_no_default_write(self):
+        self.assertIn('queue:NSOperationQueue.mainQueue', CODE)
+        self.assertIn('dispatch_async(dispatch_get_main_queue()', CODE)
+        self.assertIn('ks999_refreshHomeChannelSorts();', CODE)
+        self.assertNotIn('note.userInfo', CODE)
+        self.assertNotIn('setHomeChannelSortHidden', CODE)
+        self.assertIn('if (s.depth) { s.pending = YES; return; }', CODE)
+
+
+class View:
+    def __init__(self, parent=None):
+        self.parent = parent
+        self.hidden = False
+        self.writes = []
+        self.callback = None
+
+    def set_hidden(self, value):
+        self.hidden = value
+        self.writes.append(value)
+        if self.callback:
+            self.callback(value)
+
+
+class Top:
+    def __init__(self):
+        self.parent = View()
+        self.edit = View(self.parent)
+        self.box, self.root, self.config = View(), View(), View()
+        self.left, self.right = View(), View()
+        self.channels = [object(), object(), object()]
+        self.menu_search_geometry = (1, 2, 3, 4)
+        self.owner = True
+        self.visible = True
+        self.selected = True
+
+
+class FakeSort:
+    """Explicit serial fake of lease/revision decisions; never loads production code."""
+    def __init__(self, top):
+        self.top = weakref.ref(top)
+        self.enabled = False
+        self.owned = self.blocked = self.pending = False
+        self.revision = self.depth = self.native_calls = 0
+        self.binding = None
+        self.baseline = False
+        self.scopes = []
+
+    def enhance(self, action):
+        scope = [None]
+        self.scopes.append(scope)
+        try:
+            action()
+        except Exception as e:
+            self.lose()
+            if scope[0] is e:
+                raise
+        finally:
+            self.scopes.pop()
+            scope[0] = None
+
+    def call_native(self, action):
+        self.native_calls += 1
+        try:
+            action()
+        except Exception as e:
+            for scope in self.scopes:
+                scope[0] = e
+            raise
+
+    def lose(self):
+        self.owned = False
+        self.blocked = True
+
+    def lease(self):
+        t = self.top()
+        if not t or not self.binding:
+            return False
+        edit, parent, box, root, config = [r() for r in self.binding]
+        return bool(edit and parent and t.owner and t.edit is edit and edit.parent is parent
+                    and t.box is box and t.root is root and t.config is config
+                    and edit is not t.left and edit is not t.right)
+
+    def restore(self, rev):
+        if not self.owned:
+            return
+        valid = self.lease()
+        edit = self.binding[0]()
+        applied = bool(edit and edit.hidden)
+        if self.revision != rev:
+            return
+        if not valid or not applied:
+            self.lose()
+            return
+        self.owned = False  # Retire before setter callback.
+        edit.set_hidden(self.baseline)
+
+    def step(self, rev):
+        if self.owned:
+            if not self.lease() or not self.binding[0]().hidden:
+                self.lose()
+            elif not self.enabled:
+                self.restore(rev)
+            return
+        if not self.enabled or self.blocked:
+            return
+        t = self.top()
+        if not t or not t.owner or not t.selected or not t.visible or not t.edit.parent:
+            return
+        if t.edit is t.left or t.edit is t.right or t.edit.hidden:
+            return
+        self.binding = tuple(weakref.ref(v) for v in (t.edit, t.edit.parent, t.box, t.root, t.config))
+        self.baseline = t.edit.hidden
+        if self.revision != rev or not self.lease():
+            return
+        self.owned = True  # Publish cleanup lease, not future commit authority.
+        t.edit.set_hidden(True)
+
+    def tail(self):
+        if not self.pending:
+            return
+        self.pending = False
+        self.depth += 1
+        try:
+            self.enhance(lambda: self.step(self.revision))
+        finally:
+            self.depth -= 1
+        if self.pending and not self.enabled and self.owned:
+            self.pending = False
+            self.depth += 1
+            try:
+                self.enhance(lambda: self.restore(self.revision))
+            finally:
+                self.depth -= 1
+
+    def refresh(self):
+        self.revision += 1
+        if self.depth:
+            self.pending = True
+            return
+        self.depth += 1
+        try:
+            self.enhance(lambda: self.step(self.revision))
+        finally:
+            self.depth -= 1
+        self.tail()
+
+    def complete_native(self):
+        self.revision += 1
+        t = self.top()
+        if not t or not t.owner or not t.edit.parent or t.edit is t.left or t.edit is t.right:
+            self.lose()
+            return
+        self.blocked = self.pending = False
+        self.step(self.revision)
+
+    def native(self, action=lambda: None):
+        self.revision += 1
+        revision = self.revision
+        if self.depth:
+            self.lose()
+            self.pending = True
+            self.call_native(action)
+            return
+        self.depth += 1
+        try:
+            self.enhance(lambda: self.restore(revision))
+            if self.owned:
+                self.lose()
+            self.call_native(action)
+            self.enhance(self.complete_native)
+        finally:
+            self.depth -= 1
+        self.tail()
+
+    def pref(self, value):
+        self.enabled = value
+        self.refresh()
+
+
+class IndependentFakeModel(unittest.TestCase):
+    def setUp(self):
+        self.t = Top()
+        self.s = FakeSort(self.t)
+
+    def test_default_off_zero_writes_and_native_once(self):
+        self.s.refresh()
+        for _ in range(3):
+            self.s.native()
+        self.assertEqual(self.s.native_calls, 3)
+        self.assertEqual(self.t.edit.writes, [])
+
+    def test_five_step_switch_and_only_target(self):
+        channels = self.t.channels[:]
+        protected = self.t.menu_search_geometry
+        # OFF -> ON -> native refresh -> OFF -> ON -> OFF.
+        self.s.refresh()
+        self.s.pref(True)
+        self.assertTrue(self.t.edit.hidden)
+        self.s.native()
+        self.assertTrue(self.t.edit.hidden)
+        self.s.pref(False)
+        self.assertFalse(self.t.edit.hidden)
+        self.s.pref(True)
+        self.assertTrue(self.t.edit.hidden)
+        self.s.pref(False)
+        self.assertFalse(self.t.edit.hidden)
+        self.assertEqual(self.s.native_calls, 1)
+        self.assertEqual(self.t.channels, channels)
+        self.assertEqual(self.t.menu_search_geometry, protected)
+        self.assertEqual(self.t.left.writes + self.t.right.writes, [])
+
+    def test_native_baseline_already_hidden_no_write(self):
+        self.t.edit.hidden = True
+        self.s.pref(True)
+        self.s.pref(False)
+        self.assertEqual(self.t.edit.writes, [])
+        self.assertTrue(self.t.edit.hidden)
+
+    def test_foreign_write_loses_no_reacquire(self):
+        self.s.pref(True)
+        self.t.edit.hidden = False  # Unknown external writer, unlike native boundary.
+        self.s.refresh()
+        self.t.edit.hidden = True
+        before = self.t.edit.writes[:]
+        self.s.pref(False)
+        self.s.pref(True)
+        self.assertEqual(self.t.edit.writes, before)
+        self.assertTrue(self.s.blocked)
+
+    def test_reused_member_parent_and_owner_refuse(self):
+        for role in ('member', 'parent', 'box', 'root', 'config'):
+            with self.subTest(role=role):
+                t = Top()
+                s = FakeSort(t)
+                s.pref(True)
+                old = t.edit
+                if role == 'member':
+                    t.edit = View(t.parent)
+                elif role == 'parent':
+                    old.parent = View()
+                else:
+                    setattr(t, role, View())
+                before = old.writes[:]
+                s.pref(False)
+                self.assertEqual(old.writes, before)
+                self.assertTrue(s.blocked)
+
+    def test_alias_roles_rejected(self):
+        self.t.left = self.t.edit
+        self.s.pref(True)
+        self.assertEqual(self.t.edit.writes, [])
+
+    def test_offscreen_off_restores_but_on_does_not_hide(self):
+        self.s.pref(True)
+        self.t.visible = False
+        self.s.pref(False)
+        self.assertFalse(self.t.edit.hidden)
+        before = self.t.edit.writes[:]
+        self.s.pref(True)
+        self.assertEqual(self.t.edit.writes, before)
+
+    def test_commit_sync_reentry_last_off(self):
+        def callback(value):
+            if value:
+                self.s.pref(False)
+        self.t.edit.callback = callback
+        self.s.pref(True)
+        self.assertFalse(self.t.edit.hidden)
+        self.assertFalse(self.s.owned)
+        self.assertEqual(self.t.edit.writes, [True, False])
+
+    def test_restore_sync_reentry_last_off(self):
+        self.s.pref(True)
+        def callback(value):
+            if not value:
+                self.s.pref(True)
+                self.s.pref(False)
+        self.t.edit.callback = callback
+        self.s.pref(False)
+        self.assertFalse(self.t.edit.hidden)
+        self.assertFalse(self.s.owned)
+        self.assertEqual(self.t.edit.writes, [True, False])
+
+    def test_tail_commit_last_off_cleanup(self):
+        self.s.pref(True)
+        events = []
+        def callback(value):
+            events.append(value)
+            if not value and len(events) == 1:
+                self.s.pref(True)  # Restore queues ON, tail applies.
+            elif value:
+                self.s.pref(False)  # Tail setter queues final OFF.
+        self.t.edit.callback = callback
+        self.s.pref(False)
+        self.assertEqual(events, [False, True, False])
+        self.assertFalse(self.t.edit.hidden)
+        self.assertFalse(self.s.owned)
+
+    def test_native_reentry_revokes_old_cleanup(self):
+        def callback(value):
+            if value:
+                self.s.native(lambda: setattr(self.t.edit, 'hidden', False))
+        self.t.edit.callback = callback
+        self.s.pref(True)
+        self.assertFalse(self.t.edit.hidden)
+        self.assertTrue(self.s.blocked)
+        self.assertEqual(self.s.native_calls, 1)
+        self.s.pref(False)
+        self.assertEqual(self.t.edit.writes, [True])
+
+    def test_latest_queued_notification_reads_final_pref(self):
+        callbacks = [self.s.refresh, self.s.refresh]
+        self.s.enabled = True
+        self.s.enabled = False
+        for callback in callbacks:
+            callback()
+        self.assertEqual(self.t.edit.writes, [])
+
+    def test_restore_native_reentry_last_off(self):
+        self.s.pref(True)
+        def callback(value):
+            if not value:
+                self.s.native()
+                self.s.pref(False)
+        self.t.edit.callback = callback
+        self.s.native()
+        self.assertFalse(self.t.edit.hidden)
+        self.assertFalse(self.s.owned)
+        self.assertFalse(self.s.blocked)  # Successful complete outer transaction requalifies.
+        self.assertEqual(self.s.native_calls, 2)
+
+    def test_completed_native_nesting_requalifies_repeatedly(self):
+        self.s.pref(True)
+        for _ in range(4):
+            self.s.native(lambda: self.s.native())
+            self.assertTrue(self.t.edit.hidden)
+            self.assertTrue(self.s.owned)
+            self.assertFalse(self.s.blocked)
+        self.assertEqual(self.s.native_calls, 8)
+
+    def test_restore_setter_native_callback_requalifies_on(self):
+        self.s.pref(True)
+        self.t.edit.callback = lambda value: self.s.native() if not value else None
+        for _ in range(3):
+            self.s.native()
+            self.assertTrue(self.t.edit.hidden)
+            self.assertFalse(self.s.blocked)
+        self.assertEqual(self.s.native_calls, 6)
+
+    def test_tab_switch_off_restores_and_on_cannot_apply(self):
+        self.s.pref(True)
+        self.t.selected = self.t.visible = False
+        self.s.pref(False)
+        self.assertFalse(self.t.edit.hidden)
+        before = self.t.edit.writes[:]
+        self.s.pref(True)
+        self.assertEqual(self.t.edit.writes, before)
+
+    def test_native_exception_identity_all_enhancement_boundaries(self):
+        # Commit, restore, outer return/post-native, tail commit/last-OFF cleanup.
+        for boundary in ('refresh-apply', 'refresh-return', 'native-return', 'native-apply', 'tail', 'cleanup'):
+            with self.subTest(boundary=boundary):
+                t = Top()
+                s = FakeSort(t)
+                e = ValueError('native sentinel')
+                def fail():
+                    raise e
+                def callback(value):
+                    s.native(fail)
+                if boundary in ('refresh-return', 'native-return', 'cleanup'):
+                    s.pref(True)
+                t.edit.callback = callback
+                if boundary == 'refresh-apply':
+                    action = lambda: s.pref(True)
+                elif boundary == 'refresh-return':
+                    action = lambda: s.pref(False)
+                elif boundary in ('native-return', 'native-apply'):
+                    s.enabled = True
+                    action = s.native
+                elif boundary == 'tail':
+                    s.enabled = s.pending = True
+                    action = s.tail
+                else:
+                    s.enabled = True
+                    s.pending = True
+                    def queue_off(value):
+                        if value:
+                            s.pref(False)
+                        else:
+                            s.native(fail)
+                    # First tail pass returns existing lease then enables tail
+                    # apply in a fresh model, forcing cleanup-only native throw.
+                    s.owned = False
+                    t.edit.hidden = False
+                    t.edit.callback = queue_off
+                    action = s.tail
+                with self.assertRaises(ValueError) as caught:
+                    action()
+                self.assertIs(caught.exception, e)
+                # Post-native apply has already run outer orig once; others
+                # throw before outer orig or have only the one nested dispatch.
+                self.assertEqual(s.native_calls, 2 if boundary == 'native-apply' else 1)
+                self.assertEqual(s.scopes, [])
+                self.assertEqual(s.depth, 0)
+
+    def test_enhancement_failure_still_fail_open(self):
+        def fail():
+            raise ValueError('enhancement-only')
+        self.t.edit.callback = lambda value: fail()
+        self.s.pref(True)  # Same exception class, but no native provenance.
+        self.assertTrue(self.s.blocked)
+        self.assertEqual(self.s.scopes, [])
+
+    def test_native_exception_propagates_orig_once(self):
+        def fail():
+            raise ValueError('native sentinel')
+        with self.assertRaisesRegex(ValueError, 'native sentinel'):
+            self.s.native(fail)
+        self.assertEqual(self.s.native_calls, 1)
+        self.assertEqual(self.s.depth, 0)
+
+    def test_registry_model_does_not_retain_owner(self):
+        t = Top()
+        s = FakeSort(t)
+        s.pref(True)
+        edit = weakref.ref(t.edit)
+        del t
+        self.assertIsNone(s.top())
+        self.assertIsNone(edit())
+
+
+if __name__ == '__main__':
+    print('LAYER: SOURCE CONTRACT + INDEPENDENT FAKE MODEL (NOT OBJC EXECUTION)', flush=True)
+    unittest.main(verbosity=2)

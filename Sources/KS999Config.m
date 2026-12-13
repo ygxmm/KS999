@@ -166,31 +166,6 @@ void ks999_setAdFloatHiddenEnabled(BOOL enabled) {
     });
 }
 
-NSString *const KS999HomeTopBarSimplifiedKey = @"com.ygxmm.ks999.simplify_home_top_bar";
-NSNotificationName const KS999HomeTopBarPreferencesDidChangeNotification = @"com.ygxmm.ks999.home_top_bar_preferences_changed";
-static dispatch_once_t ks999_homeTopBarPreferenceOnce;
-static atomic_bool ks999_homeTopBarPreferenceCache;
-
-static void ks999_loadHomeTopBarPreference(void) {
-    dispatch_once(&ks999_homeTopBarPreferenceOnce, ^{
-        // Missing preference is off. Reading or opening settings never writes defaults.
-        atomic_store(&ks999_homeTopBarPreferenceCache,
-            [NSUserDefaults.standardUserDefaults boolForKey:KS999HomeTopBarSimplifiedKey]);
-    });
-}
-BOOL ks999_isHomeTopBarSimplifiedEnabled(void) {
-    ks999_loadHomeTopBarPreference();
-    return atomic_load(&ks999_homeTopBarPreferenceCache);
-}
-void ks999_setHomeTopBarSimplifiedEnabled(BOOL enabled) {
-    ks999_loadHomeTopBarPreference();
-    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:KS999HomeTopBarSimplifiedKey];
-    atomic_store(&ks999_homeTopBarPreferenceCache, enabled);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [NSNotificationCenter.defaultCenter postNotificationName:KS999HomeTopBarPreferencesDidChangeNotification object:nil];
-    });
-}
-
 NSString *const KS999SplashAdRemovalKey = @"com.ygxmm.ks999.remove_splash_ads";
 NSString *const KS999BottomBarTransparentKey = @"com.ygxmm.ks999.bottom_bar_transparent";
 NSString *const KS999FeaturedAdFilterKey = @"com.ygxmm.ks999.filter_featured_ads";

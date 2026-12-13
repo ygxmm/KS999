@@ -25,12 +25,6 @@ FOUNDATION_EXPORT NSNotificationName const KS999AdFloatPreferencesDidChangeNotif
 FOUNDATION_EXPORT BOOL ks999_isAdFloatHiddenEnabled(void);
 FOUNDATION_EXPORT void ks999_setAdFloatHiddenEnabled(BOOL enabled);
 
-// Independent, default-off home channel preference; reads never persist a default.
-FOUNDATION_EXPORT NSString *const KS999HomeTopBarSimplifiedKey;
-FOUNDATION_EXPORT NSNotificationName const KS999HomeTopBarPreferencesDidChangeNotification;
-FOUNDATION_EXPORT BOOL ks999_isHomeTopBarSimplifiedEnabled(void);
-FOUNDATION_EXPORT void ks999_setHomeTopBarSimplifiedEnabled(BOOL enabled);
-
 FOUNDATION_EXPORT NSString *const KS999SplashAdRemovalKey;
 FOUNDATION_EXPORT NSString *const KS999BottomBarTransparentKey;
 FOUNDATION_EXPORT NSString *const KS999FeaturedAdFilterKey;

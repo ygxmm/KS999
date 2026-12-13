@@ -4,7 +4,7 @@
 #import "KS999BottomBar.h"
 #import "KS999FollowDetail.h"
 #import "KS999FeaturedCommentBackdrop.h"
-#import "KS999HomeTopBar.h"
+#import "KS999HomeChannelRuntime.h"
 
 static void ks999_requestViewportForScroll(UIScrollView *scroll) {
     for (UIResponder *r = scroll.nextResponder; r; r = r.nextResponder) {
@@ -20,7 +20,7 @@ static void ks999_requestViewportForScroll(UIScrollView *scroll) {
 - (void)p_finishedSwitchVCTransitionWithSelectedIndex:(unsigned long long)index {
     %orig;
     ks999_requestViewportForController(self);
-    ks999_refreshHomeTopBarForController(self);
+    ks999_refreshHomeChannelsForController(self);
 }
 %end
 %end
@@ -31,14 +31,14 @@ static void ks999_requestViewportForScroll(UIScrollView *scroll) {
     %orig;
     ks999_refreshRootBottomBar(self);
     ks999_refreshFeaturedCommentBackdrops();
-    ks999_refreshHomeTopBarForController(self);
+    ks999_refreshHomeChannelsForController(self);
 }
 - (void)viewDidLayoutSubviews {
     %orig;
     ks999_finishFeaturedViewportLayout(self);
     ks999_refreshRootBottomBar(self);
     ks999_refreshFeaturedCommentBackdrops();
-    ks999_refreshHomeTopBarForController(self);
+    ks999_refreshHomeChannelsForController(self);
 }
 %end
 %end

@@ -1,6 +1,7 @@
 #import "KS999SettingsController.h"
 #import "KS999AboutController.h"
 #import "KS999PublishTimeSettingsController.h"
+#import "KS999HomeChannelSettingsController.h"
 #import "KS999NativeFactory.h"
 #import "KS999Config.h"
 #import "KS999BottomBar.h"
@@ -94,6 +95,25 @@ static BOOL ks999_publishTimeNativeABI(void) {
 }
 @end
 
+// A separate activation owner: do not alter the existing time row.
+@interface KS999HomeChannelRow : UIControl
+@property (nonatomic, strong) KSSettingItemCell *nativeCell;
+@property (nonatomic, strong) KSSettingItem *item;
+@property (nonatomic, copy) BOOL (^activate)(void);
+@end
+@implementation KS999HomeChannelRow
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    [self.nativeCell setHighlighted:highlighted animated:NO];
+}
+- (void)ks999_handleTap {
+    [self accessibilityActivate];
+}
+- (BOOL)accessibilityActivate {
+    return NSThread.isMainThread && self.enabled && self.window && self.activate && self.activate();
+}
+@end
+
 // 设置页的背景覆盖导航区，开关沿用快手的原生控件。
 @interface KS999SettingsController : UIViewController
 @property (nonatomic, strong) UIScrollView *scrollView;
@@ -105,9 +125,7 @@ static BOOL ks999_publishTimeNativeABI(void) {
 @property (nonatomic, strong) KS999PublishTimeRow *publishTimeRow;
 @property (nonatomic, strong) KSSettingItemCell *adFloatCell;
 @property (nonatomic) CGFloat adFloatHeight;
-@property (nonatomic, strong) KSSettingItemCell *homeTopBarCell;
-@property (nonatomic, strong) KSSettingItem *homeTopBarItem;
-@property (nonatomic) CGFloat homeTopBarHeight;
+@property (nonatomic, strong) KS999HomeChannelRow *homeChannelRow;
 @property (nonatomic) CGFloat splashHeight;
 @property (nonatomic) CGFloat bottomBarHeight;
 @property (nonatomic) CGFloat featuredAdFilterHeight;
@@ -119,6 +137,7 @@ static BOOL ks999_publishTimeNativeABI(void) {
 @property (nonatomic) BOOL navigationTaken;
 - (BOOL)ks999_openAboutSection:(KS999AboutSection)section;
 - (BOOL)ks999_openPublishTimePage:(KS999PublishTimeRow *)sender;
+- (BOOL)ks999_openHomeChannelPage:(KS999HomeChannelRow *)sender;
 @end
 
 @implementation KS999SettingsController
@@ -190,20 +209,13 @@ static BOOL ks999_publishTimeNativeABI(void) {
         [group addArrangedSubview:adSpacing];
         [group addArrangedSubview:adGroup];
     }
-    // This native card is optional and never changes either existing card's tail.
-    if (self.homeTopBarCell && isfinite(self.homeTopBarHeight) && self.homeTopBarHeight > 0) {
+    // Independent navigation card: no switch and no change to existing tails.
+    if (self.homeChannelRow) {
         UIView *homeSpacing = [UIView new];
         [homeSpacing.heightAnchor constraintEqualToConstant:16].active = YES;
-        UILabel *homeTitle = ks999_makeSettingsGroupTitle(@"首页频道");
-        UIStackView *homeHeading = [[UIStackView alloc] initWithArrangedSubviews:@[homeTitle]];
-        homeHeading.layoutMarginsRelativeArrangement = YES;
-        homeHeading.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(8, 16, 8, 16);
-        self.homeTopBarCell.translatesAutoresizingMaskIntoConstraints = NO;
-        [self.homeTopBarCell.heightAnchor constraintEqualToConstant:self.homeTopBarHeight].active = YES;
-        UIStackView *homeGroup = [[UIStackView alloc] initWithArrangedSubviews:@[homeHeading, self.homeTopBarCell]];
-        homeGroup.axis = UILayoutConstraintAxisVertical;
+        self.homeChannelRow.translatesAutoresizingMaskIntoConstraints = NO;
         [group addArrangedSubview:homeSpacing];
-        [group addArrangedSubview:homeGroup];
+        [group addArrangedSubview:self.homeChannelRow];
     }
     __weak typeof(self) weakSelf = self;
     UIStackView *about = ks999_makeAboutGroup(^BOOL(KS999AboutSection section) {
@@ -249,6 +261,18 @@ static BOOL ks999_publishTimeNativeABI(void) {
         ![sender.item.settingKey isEqualToString:@"com.ygxmm.ks999.publish-time-settings"]) return NO;
     return ks999_openPublishTimeSettings(self, self.nativeBackground, self.previousNavigationHidden);
 }
+- (BOOL)ks999_openHomeChannelPage:(KS999HomeChannelRow *)sender {
+    if (!NSThread.isMainThread || sender != self.homeChannelRow || !sender.enabled ||
+        !sender.window || sender.window != self.viewIfLoaded.window ||
+        ![sender isDescendantOfView:self.scrollView] || !ks999_publishTimeNativeABI()) return NO;
+    @try {
+        if (sender.nativeCell.baseSettingItem != sender.item ||
+            ![sender.item.settingKey isEqualToString:@"com.ygxmm.ks999.home-channel-settings"]) return NO;
+        return ks999_openHomeChannelSettings(self, self.nativeBackground, self.previousNavigationHidden);
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
 - (BOOL)ks999_openAboutSection:(KS999AboutSection)section {
     UINavigationController *navigation = self.navigationController;
     if (!NSThread.isMainThread || !self.viewIfLoaded.window ||
@@ -293,7 +317,8 @@ static BOOL ks999_publishTimeNativeABI(void) {
     UINavigationController *navigation = self.managedNavigation;
     // 关于详情仍属于插件设置栈，暂不归还进入插件前的导航栏显隐状态。
     if (([navigation.topViewController isKindOfClass:KS999AboutController.class] ||
-         [navigation.topViewController isKindOfClass:KS999PublishTimeSettingsController.class]) &&
+         [navigation.topViewController isKindOfClass:KS999PublishTimeSettingsController.class] ||
+         [navigation.topViewController isKindOfClass:KS999HomeChannelSettingsController.class]) &&
         [navigation.viewControllers containsObject:self]) return;
     BOOL previousHidden = self.previousNavigationHidden;
     id<UIViewControllerTransitionCoordinator> transition = self.transitionCoordinator;
@@ -318,18 +343,6 @@ static BOOL ks999_publishTimeNativeABI(void) {
     if (!NSThread.isMainThread || !cell ||
         ![cell isKindOfClass:NSClassFromString(@"KSSettingItemCell")] ||
         ![sender isKindOfClass:UISwitch.class]) return;
-    // The new optional row owns only its exact item/switch in this visible window.
-    if (cell == self.homeTopBarCell) {
-        if (!ks999_publishTimeNativeABI()) return;
-        KSSettingItem *homeItem = cell.baseSettingItem;
-        if (homeItem != self.homeTopBarItem || !ks999_validNativeSwitchCell(cell, homeItem) ||
-            sender != cell.rightSwitch || ![homeItem.settingKey isKindOfClass:NSString.class] ||
-            ![homeItem.settingKey isEqualToString:KS999HomeTopBarSimplifiedKey] ||
-            !cell.window || cell.window != self.viewIfLoaded.window || sender.window != cell.window) return;
-        homeItem.currentValue = @(sender.isOn);
-        ks999_setHomeTopBarSimplifiedEnabled(sender.isOn);
-        return;
-    }
     if (cell != self.splashCell && cell != self.bottomBarCell &&
         cell != self.featuredAdFilterCell && cell != self.commentInputHiddenCell &&
         cell != self.hotEntryHiddenCell && cell != self.adFloatCell) return;
@@ -365,30 +378,47 @@ static BOOL ks999_publishTimeNativeABI(void) {
 }
 @end
 
-static BOOL ks999_addOptionalHomeTopBarSettings(KS999SettingsController *page) {
-    // Unsupported private ABI/factory results omit only this native card.
+static BOOL ks999_addOptionalHomeChannelSettings(KS999SettingsController *page) {
+    // Any private ABI/factory exception omits only this new navigation row.
     if (!NSThread.isMainThread || !page || !ks999_publishTimeNativeABI()) return NO;
     @try {
         Class itemClass = NSClassFromString(@"KSSettingItem");
-        KSSettingItem *item = ks999_makeNativeSetting(@"精简首页频道", KS999HomeTopBarSimplifiedKey, YES);
+        KSSettingItem *item = ks999_makeNativeSetting(@"首页频道", @"com.ygxmm.ks999.home-channel-settings", NO);
         if (![item isKindOfClass:itemClass]) return NO;
+        item.settingItemType = 2;
         item.image = ks999_systemIcon(@"line.3.horizontal.decrease");
-        item.currentValue = @(ks999_isHomeTopBarSimplifiedEnabled());
+        item.indicatorImage = ks999_systemIcon(@"chevron.forward");
         item.firstInCard = YES;
         item.lastInCard = YES;
         item.cardShowsSeparator = NO;
         KSSettingItemCell *cell = ks999_makeNativeSettingCell(item, nil);
-        if (!ks999_validNativeSwitchCell(cell, item)) return NO;
+        if (![cell isKindOfClass:NSClassFromString(@"KSSettingItemCell")] || cell.baseSettingItem != item) return NO;
         CGFloat height = [cell.class cellHeightWithItem:item];
         if (!isfinite(height) || height <= 0) return NO;
-        cell.delegate = page;
-        cell.accessibilityIdentifier = @"com.ygxmm.ks999.home-top-bar-row";
-        cell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.home-top-bar-switch";
-        cell.rightSwitch.accessibilityLabel = item.title;
-        cell.rightSwitch.accessibilityHint = @"保留并居中当前频道文字和选中线，隐藏其他频道和排序按钮，禁止频道横向滑动；菜单、搜索和状态栏不变。";
-        page.homeTopBarItem = item;
-        page.homeTopBarCell = cell;
-        page.homeTopBarHeight = height;
+        KS999HomeChannelRow *row = [KS999HomeChannelRow new];
+        row.nativeCell = cell;
+        row.item = item;
+        row.isAccessibilityElement = YES;
+        row.accessibilityLabel = item.title;
+        row.accessibilityTraits = UIAccessibilityTraitButton;
+        row.accessibilityIdentifier = @"com.ygxmm.ks999.home-channel-settings";
+        row.accessibilityHint = @"打开自定义隐藏，逐个设置频道与排序按钮。";
+        __weak KS999SettingsController *weakPage = page;
+        __weak KS999HomeChannelRow *weakRow = row;
+        row.activate = ^BOOL { return [weakPage ks999_openHomeChannelPage:weakRow]; };
+        [row addTarget:row action:@selector(ks999_handleTap) forControlEvents:UIControlEventTouchUpInside];
+        cell.userInteractionEnabled = NO;
+        cell.accessibilityElementsHidden = YES;
+        cell.translatesAutoresizingMaskIntoConstraints = NO;
+        [row addSubview:cell];
+        [NSLayoutConstraint activateConstraints:@[
+            [row.heightAnchor constraintEqualToConstant:height],
+            [cell.topAnchor constraintEqualToAnchor:row.topAnchor],
+            [cell.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
+            [cell.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+            [cell.trailingAnchor constraintEqualToAnchor:row.trailingAnchor]
+        ]];
+        page.homeChannelRow = row;
         return YES;
     } @catch (__unused NSException *exception) {
         return NO;
@@ -512,7 +542,7 @@ void ks999_openSettings(UIResponder *source) {
     hotEntryHiddenItem.firstInCard = NO;
     KS999SettingsController *page = [KS999SettingsController new];
     ks999_addOptionalAdFloatSettings(page); // A failed optional row cannot abort the old page.
-    ks999_addOptionalHomeTopBarSettings(page); // A failed home card never blocks legacy settings.
+    ks999_addOptionalHomeChannelSettings(page); // Failure omits only the new navigation row.
     BOOL hasPublishTimeSettings = ks999_addOptionalPublishTimeSettings(page);
     hotEntryHiddenItem.lastInCard = !hasPublishTimeSettings;
     hotEntryHiddenItem.cardShowsSeparator = hasPublishTimeSettings;
