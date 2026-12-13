@@ -454,6 +454,7 @@ def main():
     parser.add_argument("--source", type=Path, default=(
         Path(__file__).resolve().parents[1] / "Sources" / "KS999HomeChannelRuntime.m"))
     parser.add_argument("--model-only", action="store_true")
+    parser.add_argument('-q', '--quiet', action='store_true')
     args = parser.parse_args()
     global SOURCE
     SOURCE = args.source
@@ -461,7 +462,7 @@ def main():
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(RecoveryEvents))
     if not args.model_only:
         suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(SourceContracts))
-    outcome = unittest.TextTestRunner(verbosity=2).run(suite)
+    outcome = unittest.TextTestRunner(verbosity=0 if args.quiet else 2).run(suite)
     return 0 if outcome.wasSuccessful() else 1
 
 
