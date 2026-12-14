@@ -15,7 +15,7 @@ FOUNDATION_EXPORT void ks999_acceptHomeChannelCatalog(NSArray<NSDictionary<NSStr
 /// Retain the display snapshot but refuse preference writes until it is confirmed again.
 FOUNDATION_EXPORT void ks999_invalidateHomeChannelCatalog(void);
 
-/// Read-only, bounded traversal of the current native owner and complete directory.
+/// Read only the bound root and its home configuration. Never construct a controller.
 FOUNDATION_EXPORT NSArray<NSDictionary<NSString *, id> *> *ks999_readLiveHomeChannelCatalog(void);
 
 NS_ASSUME_NONNULL_END

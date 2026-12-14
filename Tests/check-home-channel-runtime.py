@@ -91,7 +91,11 @@ class SourceContract(unittest.TestCase):
         self.assertRegex(setter[replay:], r'if\s*\(!replay\)\s*\{\s*'
                          r's\.full\s*=\s*input;\s*s\.stamps\s*=\s*stamps;\s*\}')
         self.assertEqual(setter[guard:].count('ks999_invalidateHomeChannelCatalog('), 1)
-        self.assertEqual(setter[:guard].count('ks999_invalidateHomeChannelCatalog('), 1)
+        self.assertEqual(setter[:guard].count('ks999_invalidateHomeChannelCatalog('), 2)
+        directory_guard = setter.index('if (!s && RIsDirectoryConfig(config))')
+        self.assertIn('directoryInput = YES;', setter[directory_guard:])
+        self.assertLess(directory_guard, setter.index('ROrigSet(config, selector, outgoing);'))
+
         self.assertIn('if (!directOwn && s && (s.lost || s.protectionFailed)) '
                       'ks999_invalidateHomeChannelCatalog();', ' '.join(setter[:guard].split()))
         self.assertLess(guard, setter.index('ROrigSet(config, selector, outgoing);'))
@@ -121,11 +125,15 @@ class SourceContract(unittest.TestCase):
         self.assertIn('@try', tail)
         self.assertIn('@catch (__unused NSException *exception)', tail)
         self.assertNotIn('@throw', tail)
-        self.assertIn('membership != 1', body('RRole'))
+        self.assertIn('RGet(config, @"parent") != rootConfig', body('RRole'))
+        self.assertNotIn('for (id child in rootChildren)', body('RRole'))
 
     def test_structural_lease_survives_unselected_home(self):
-        self.assertNotIn('RGet(root, @"selectedVC") != box', body('RRole'))
         self.assertIn('RGet(s.root, @"selectedVC") != s.box', body('RIdle'))
+        self.assertIn('UIViewController *root = box.parentViewController;', body('RRole'))
+        self.assertIn('RExact(root, @"KSCubeRootViewController")', body('RRole'))
+        self.assertNotIn('childViewControllers', SRC)
+        self.assertNotIn('viewControllers', SRC)
 
     def test_failed_binding_cannot_rebase_from_rollback_replay(self):
         finish = body('RFinish')

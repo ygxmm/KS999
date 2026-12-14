@@ -36,7 +36,7 @@ class Events:
         self.enabled = False
         self.leases = {}
         self.writes = []
-        self.native = dict(show=0, hide=0, setter=0)
+        self.native = dict(show=0, update=0, hide=0, setter=0)
         self.depth = 0
         self.singleton_reads = 0
 
@@ -94,7 +94,28 @@ class Events:
         finally:
             self.depth -= 1
 
+    def update(self, comp=None, build_child=True, make_visible=False, throws=False):
+        comp = comp or self.owner
+        self.depth += 1
+        try:
+            self.native["update"] += 1
+            if throws:
+                raise ValueError("native exception")
+            pan = getattr(comp, "pan", None)
+            if isinstance(pan, Pan):
+                if build_child:
+                    if pan.child is None:
+                        pan.child = object()
+                    pan.child_attached = True
+                if make_visible:
+                    pan.hidden = False  # Native write, not a plugin write.
+            if self.depth == 1:
+                self.refresh(comp)
+        finally:
+            self.depth -= 1
+
     def hide(self, comp=None):
+        comp = comp or self.owner
         comp = comp or self.owner
         self.depth += 1
         try:
@@ -128,13 +149,15 @@ class SourceContracts(unittest.TestCase):
         self.assertNotIn("%hook", SOURCE)
         self.assertNotIn("constructor", SOURCE)
 
-    def test_exact_three_hooks_all_preflighted(self):
-        self.assertEqual(len(re.findall(r"\bMSHookMessageEx\(", SOURCE)), 3)
+    def test_four_precise_hooks_update_is_optional(self):
+        self.assertEqual(len(re.findall(r"\bMSHookMessageEx\(", SOURCE)), 4)
         install = SOURCE[SOURCE.index("BOOL ks999_installAdFloatHooks(void) {"):]
         preflight = install[:install.index("MSHookMessageEx(")]
         for selector in ("showPendant", "hiddenPendant", "setPendantPanView:"):
             self.assertIn("@selector(" + selector + ")", preflight)
-        self.assertEqual(preflight.count('"v16@0:8"'), 2)
+        self.assertEqual(preflight.count('"v16@0:8"'), 3)
+        self.assertIn('sel_registerName("updatePendant")', preflight)
+        self.assertIn('if (supportsUpdate)', install)
         self.assertEqual(preflight.count('"v24@0:8@16"'), 1)
         self.assertEqual(preflight.count('"@16@0:8"'), 2)
         self.assertIn("method_getTypeEncoding", SOURCE)
@@ -168,13 +191,18 @@ class SourceContracts(unittest.TestCase):
         self.assertIn("child.superview == pan", SOURCE)
 
     def test_original_once_and_native_order(self):
-        for kind in ("Show", "Hide", "Set"):
+        for kind in ("Hide", "Set"):
             calls = re.findall(r"ks999_ad" + kind + r"Original\(self, command[^;]*;", SOURCE)
             self.assertEqual(len(calls), 1)
-        show = SOURCE[SOURCE.index("static void ks999_adShow(id"):SOURCE.index("static void ks999_adHide(id")]
+        show = SOURCE[SOURCE.index("static void ks999_adDisplay(id"):SOURCE.index("static void ks999_adHide(id")]
         hide = SOURCE[SOURCE.index("static void ks999_adHide(id"):SOURCE.index("static void ks999_adSet(id")]
         setter = SOURCE[SOURCE.index("static void ks999_adSet(id"):SOURCE.index("BOOL ks999_installAdFloatHooks(void) {")]
-        self.assertLess(show.index("ks999_adShowOriginal("), show.index("ks999_adReconcile(self)"))
+        update_callback = SOURCE[SOURCE.index("static void ks999_adUpdate(id"):SOURCE.index("static void ks999_adHide(id")]
+        self.assertEqual(show.count('original(self, command);'), 1)
+        self.assertEqual(update_callback.count("ks999_adDisplay(self, command, ks999_adUpdateOriginal);"), 1)
+        self.assertIn("static void ks999_adDisplay(id self, SEL command, void (*original)(id, SEL))", SOURCE)
+        self.assertIn('ks999_adDisplay(self, command, ks999_adShowOriginal);', show)
+        self.assertLess(show.index("original(self, command);"), show.index("ks999_adReconcile(self)"))
         self.assertLess(hide.index("ks999_adHideOriginal("), hide.index("ks999_adRelease(self, NO)"))
         self.assertLess(setter.index("ks999_adRelease(self, YES)"), setter.index("ks999_adSetOriginal("))
         self.assertLess(setter.index("ks999_adSetOriginal("), setter.index("ks999_adReconcile(self)"))
@@ -186,14 +214,14 @@ class SourceContracts(unittest.TestCase):
     def test_only_hidden_lease_writes_and_notification(self):
         self.assertEqual(len(re.findall(r"pan\.hidden\s*=", SOURCE)), 2)
         self.assertIn("if (pan.hidden) return", SOURCE)
-        self.assertIn("restore && ks999_adLeaseMatches(lease) && pan.hidden", SOURCE)
-        self.assertIn("weakToStrongObjectsMapTable", SOURCE)
+        self.assertIn("ks999_adLeaseMatches(lease) && pan.hidden", SOURCE)
+        self.assertNotIn("keyEnumerator", SOURCE)
         self.assertIn("@property(nonatomic, weak)", SOURCE)
         self.assertIn("KS999AdFloatPreferencesDidChangeNotification", SOURCE)
         self.assertIn("queue:NSOperationQueue.mainQueue", SOURCE)
         self.assertIn("pass < 2", SOURCE)
         release = SOURCE[SOURCE.index("static void ks999_adRelease("):SOURCE.index("static void ks999_adCommit(")]
-        self.assertIn("restore && ks999_adLeases.count", release)
+        self.assertLess(release.index("if (!restore) return;"),release.index("ks999_adSingleton"))
         self.assertIn('ks999_adSingleton(@"KSPendantViewService")', release)
         for forbidden in ("removeFromSuperview", "closeAction", "NSTimer", "NSURLSession",
                           "setFrame:", "setAlpha:", "reloadData", "UIWindowScene", "%orig"):
@@ -205,6 +233,27 @@ class SourceContracts(unittest.TestCase):
 
 
 class EventSequences(unittest.TestCase):
+    def test_10118_show_before_first_child_then_update(self):
+        # Captured order 33 / 50 / 53 / 57: native update builds the child before reconciliation.
+        e = Events(); e.pan.child = None; e.toggle(True); e.show(make_visible=True)
+        self.assertFalse(e.pan.hidden); self.assertEqual(e.writes, [])
+        e.update()
+        self.assertTrue(e.pan.hidden); self.assertEqual(e.writes, [(e.pan, True)])
+        e.update(); self.assertEqual(len(e.writes), 1)
+        self.assertEqual(e.native["show"], 1); self.assertEqual(e.native["update"], 2)
+        e.toggle(False); self.assertFalse(e.pan.hidden)
+
+    def test_update_without_child_or_after_native_exception_does_not_write(self):
+        e = Events(); e.pan.child = None; e.toggle(True); e.show()
+        e.update(build_child=False)
+        with self.assertRaisesRegex(ValueError, "native exception"):
+            e.update(throws=True)
+        self.assertEqual(e.writes, [])
+        self.assertFalse(e.pan.hidden)
+        self.assertEqual(e.depth, 0)
+        e.update()
+        self.assertEqual(e.writes, [(e.pan, True)])
+
     def test_cold_off_then_on_off(self):
         e = Events()
         e.refresh(); e.show(); e.setter(e.pan)

@@ -38,7 +38,7 @@ static void ks999_requestViewportForScroll(UIScrollView *scroll) {
     ks999_finishFeaturedViewportLayout(self);
     ks999_refreshRootBottomBar(self);
     ks999_refreshFeaturedCommentBackdrops();
-    ks999_refreshHomeChannelsForController(self);
+    ks999_homeChannelRootLayout(self);
 }
 %end
 %end

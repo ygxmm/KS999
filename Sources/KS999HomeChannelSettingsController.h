@@ -1,7 +1,7 @@
 #pragma once
 #import <UIKit/UIKit.h>
 
-@interface KS999HomeChannelSettingsController : UITableViewController
+@interface KS999HomeChannelSettingsController : UIViewController
 @end
 
 // Push only; the owner supplies the original pre-plugin navigation snapshot.

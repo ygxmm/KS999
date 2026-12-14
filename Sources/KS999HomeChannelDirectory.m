@@ -150,24 +150,22 @@ static BOOL HCKind(id object, NSString *name) {
     return object && cls && [object isKindOfClass:cls];
 }
 static BOOL HCUnder(UIView *view, UIView *owner) {
-    for (NSUInteger depth = 0; view && depth < 8; depth++, view = view.superview)
-        if (view == owner) return YES;
-    return NO;
+    return owner && [view isDescendantOfView:owner];
 }
 
 static NSArray<NSDictionary<NSString *, id> *> *HCEntries(id config, NSArray *items) {
     if (!HCKind(config, @"KSCubeBoxPageConfig")) return nil;
     id children = HCObject(config, @"childrenConfig");
     if (![children isKindOfClass:NSArray.class] || [children count] < 1 ||
-        [children count] > 32 || [children count] != items.count) return nil;
+        [children count] > 32 || (items && [children count] != items.count)) return nil;
     NSMutableArray *entries = [NSMutableArray array];
     NSMutableSet *seen = [NSMutableSet set];
-    for (NSUInteger i = 0; i < items.count; i++) {
-        id child = children[i], item = items[i];
+    for (NSUInteger i = 0; i < [children count]; i++) {
+        id child = children[i], item = items ? items[i] : nil;
         long long childPage = 0, itemPage = 0;
         if (!HCKind(child, @"KSCubeAtomicPageConfig") || HCObject(child, @"parent") != config ||
-            !HCPage(child, @"cubePageId", &childPage) || !HCPage(item, @"cubePageId", &itemPage) ||
-            childPage != itemPage) return nil;
+            !HCPage(child, @"cubePageId", &childPage) ||
+            (items && (!HCPage(item, @"cubePageId", &itemPage) || childPage != itemPage))) return nil;
         NSString *identifier = [NSString stringWithFormat:@"%lld", childPage];
         if ([seen containsObject:identifier]) return nil;
         id barConfig = HCObject(child, @"barConfig");
@@ -187,7 +185,6 @@ static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox(UIViewController
     UIViewController *root = box.parentViewController;
     long long boxPage = 0, rootPage = 0, index = -1, selectedPage = 0;
     if (!HCExact(box, @"KSCubeBoxViewController") || !HCExact(root, @"KSCubeRootViewController") ||
-        ![root.childViewControllers containsObject:box] ||
         !HCPage(box, @"cubePageId", &boxPage) || boxPage != 1 ||
         !HCPage(root, @"cubePageId", &rootPage) || rootPage != 200) return nil;
     UIView *boxView = box.viewIfLoaded, *rootView = root.viewIfLoaded;
@@ -196,9 +193,7 @@ static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox(UIViewController
         ![top isKindOfClass:UIView.class] || [top superview] != boxView ||
         HCObject(top, @"boxVC") != box ||
         box.isBeingDismissed || root.isBeingDismissed || box.transitionCoordinator || root.transitionCoordinator) return @[];
-    // Read eligibility is live ownership in the current window's controller tree,
-    // not on-screen visibility. A pushed settings page detaches home views (nil
-    // window) without invalidating their loaded config/owner relationship.
+    // Pushed settings can detach the home view while retaining its live configuration.
     if ((boxView.window && boxView.window != window) ||
         (rootView.window && rootView.window != window) ||
         ([top window] && [top window] != window)) return @[];
@@ -207,7 +202,7 @@ static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox(UIViewController
         !HCPage(box, @"selectedIndex", &index) || index < 0 || index >= (long long)[items count]) return @[];
     id selected = HCObject(box, @"selectedVC");
     if (![selected isKindOfClass:UIViewController.class] || [selected parentViewController] != box ||
-        ![box.childViewControllers containsObject:selected] || !HCPage(selected, @"cubePageId", &selectedPage)) return @[];
+        !HCPage(selected, @"cubePageId", &selectedPage)) return @[];
     NSMutableSet *members = [NSMutableSet set];
     for (id item in items) {
         if (!HCExact(item, @"KSCubeHomeTopBarItemButton") || ![item isKindOfClass:UIView.class] ||
@@ -236,47 +231,53 @@ static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox(UIViewController
     return a ?: b ?: @[];
 }
 
-static BOOL HCVisit(UIViewController *controller, UIWindow *window, NSUInteger depth, NSUInteger *budget,
-                    NSHashTable *seen, NSArray **result) {
-    if (!controller || [seen containsObject:controller]) return YES;
-    if (!*budget || depth > 16) return NO; // Never return a partial traversal result.
-    --*budget;
-    [seen addObject:controller];
-    if (!controller.viewIfLoaded) return YES; // Never invokes -view or loadView.
-    NSArray *candidate = HCCatalogForBox(controller, window);
-    if (candidate) {
-        if (!candidate.count || (*result && ![*result isEqualToArray:candidate])) return NO;
-        *result = candidate; // Only immutable string/dictionary value copies.
-    }
-    NSArray *children = controller.childViewControllers;
-    if (children.count > 64) return NO;
-    for (UIViewController *child in children)
-        if (!HCVisit(child, window, depth + 1, budget, seen, result)) return NO;
-    return HCVisit(controller.presentedViewController, window, depth + 1, budget, seen, result);
-}
-
+// Use the current native node by identity. Before the first home mount on
+// 10118, subNodesMap already owns a configured, unparented box at the launch
+// slot. Never assume another slot is home when the identity checks disagree.
 NSArray<NSDictionary<NSString *, id> *> *ks999_readLiveHomeChannelCatalog(void) {
     if (!NSThread.isMainThread) return @[];
     @try {
-        NSArray *result = nil;
-        NSUInteger budget = 256;
-        NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality |
-                                                           NSPointerFunctionsWeakMemory];
-        if (@available(iOS 13.0, *)) {
-            for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-                if (![scene isKindOfClass:UIWindowScene.class] ||
-                    (scene.activationState != UISceneActivationStateForegroundActive &&
-                     scene.activationState != UISceneActivationStateForegroundInactive)) continue;
-                NSArray<UIWindow *> *windows = [(UIWindowScene *)scene windows];
-                if (windows.count > 32) return @[];
-                for (UIWindow *window in windows) {
-                    if (window.hidden || window.alpha <= 0 || window.windowLevel != UIWindowLevelNormal) continue;
-                    if (!HCVisit(window.rootViewController, window, 0, &budget, seen, &result)) return @[];
-                }
-            }
+        UIViewController *root = ks999_homeChannelRoot();
+        long long page = 0, index = -1;
+        if (!HCExact(root, @"KSCubeRootViewController") || !HCPage(root, @"cubePageId", &page) ||
+            page != 200 || root.transitionCoordinator || root.isBeingDismissed) return @[];
+        id parent = HCObject(root, @"cubeBoxPageConfig");
+        if (!parent || HCObject(root, @"cubePageConfig") != parent) return @[];
+        NSArray *children = HCObject(parent, @"childrenConfig");
+        if (![children isKindOfClass:NSArray.class] || !children.count || children.count > 32) return @[];
+        UIViewController *box = ks999_boundHomeChannelBox(root);
+        // Only the home entry is a box. Sibling tabs may be atomic configs.
+        // Use the native array position, not an unverified private index getter.
+        id config = nil;
+        for (NSUInteger i = 0; i < children.count; ++i) {
+            id candidate = children[i];
+            long long candidatePage = 0;
+            if (!HCPage(candidate, @"cubePageId", &candidatePage)) return @[];
+            if (candidatePage != 1) continue;
+            if (config) return @[];
+            config = candidate;
+            index = (long long)i;
         }
-        return result ?: @[];
-    } @catch (__unused NSException *exception) {
-        return @[];
-    }
+        if (!HCKind(config, @"KSCubeBoxPageConfig") || HCObject(config, @"parent") != parent ||
+            index < 0 || children[(NSUInteger)index] != config) return @[];
+        if (!box) {
+            NSDictionary *nodes = HCObject(root, @"subNodesMap");
+            if (![nodes isKindOfClass:NSDictionary.class]) return @[];
+            box = nodes[@(index)];
+        }
+        if (!HCExact(box, @"KSCubeBoxViewController") || !HCPage(box, @"cubePageId", &page) || page != 1 ||
+            HCObject(box, @"cubeBoxPageConfig") != config || HCObject(box, @"cubePageConfig") != config) return @[];
+        if (!box.parentViewController && !box.viewIfLoaded) {
+            // Never promote a stale filtered list when a managed box is detached.
+            NSArray *managed = ks999_homeChannelRuntimeCatalog(box, config);
+            if (managed != nil) return managed;
+            NSArray *initial = HCEntries(config, nil);
+            return initial && ks999_homeChannelRoot() == root && HCObject(config, @"parent") == parent &&
+                HCObject(box, @"cubeBoxPageConfig") == config ? initial : @[];
+        }
+        if (box.parentViewController != root) return @[];
+        UIWindow *window = root.viewIfLoaded.window ?: root.navigationController.viewIfLoaded.window;
+        if (!window) return @[];
+        return HCCatalogForBox(box, window) ?: @[];
+    } @catch (__unused NSException *exception) { return @[]; }
 }

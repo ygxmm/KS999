@@ -76,6 +76,12 @@ static BOOL ks999_publishTimeNativeABI(void) {
         ks999_publishTimeMethodABI(cell, @selector(cellHeightWithItem:), YES, @encode(double)[0], "@");
 }
 
+// The custom page also verifies the callback delegate during every write.
+BOOL ks999_nativeSettingRowABI(void) {
+    return ks999_publishTimeNativeABI() &&
+        ks999_publishTimeMethodABI(NSClassFromString(@"KSSettingItemCell"), @selector(delegate), NO, '@', "");
+}
+
 // Same native navigation row as About; this control is the sole activation owner.
 @interface KS999PublishTimeRow : UIControl
 @property (nonatomic, strong) KSSettingItemCell *nativeCell;

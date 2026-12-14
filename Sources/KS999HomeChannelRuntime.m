@@ -3,15 +3,16 @@
 #import "KS999HomeChannelPreferences.h"
 #import "KS999HomeChannelDirectory.h"
 #import "KS999HomeChannelPolicy.h"
+#import "KS999HomeChannelCenter.h"
+#import "KS999HomeChannelSort.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <substrate.h>
 #include <math.h>
 #include <string.h>
 
-// Non-authoritative, revocable enhancement. No UI setter is used here.
-// Evidence: readonly/runtime-update-contract.json, 14.11.10/10118. New source
-// has NOT run on that device; run2's failed protection check is not a PASS.
+// A separate, weakly indexed state for each verified home and configuration.
+// Layout and switch notifications carry an owner. Never search for one.
 @interface KS999HCRState : NSObject
 @property(nonatomic, weak) UIViewController *box;
 @property(nonatomic, weak) UIViewController *root;
@@ -30,6 +31,15 @@
 @end
 
 static NSMapTable<UIViewController *, KS999HCRState *> *RStates;
+static NSMapTable<id, KS999HCRState *> *RByConfig;
+static NSHashTable *RManagedConfigs;
+static __weak UIViewController *RRoot;
+static __weak UIViewController *RCurrentBox;
+static __weak UIView *RCurrentTop;
+static __weak UIWindow *RRootWindow;
+static CGSize RLastSize;
+static BOOL RRefreshQueued;
+static BOOL RWasHomeSelected;
 static NSHashTable *RRetiredConfigs; // weak tombstones: late callbacks never rebind
 static void (*ROrigSet)(id, SEL, id);
 static void (*ROrigUpdate)(id, SEL, id);
@@ -37,6 +47,8 @@ static NSUInteger RUpdateDepth;
 static BOOL RInstalled;
 static id RObserver;
 static void RRefreshState(KS999HCRState *state);
+static void RSyncPresentation(KS999HCRState *s);
+static void RSchedule(UIViewController *box);
 
 static BOOL RABI(id object, SEL selector, const char *types) {
     Method method = object ? class_getInstanceMethod(object_getClass(object), selector) : NULL;
@@ -70,31 +82,23 @@ static BOOL RSame(id a, id b) {
     return YES;
 }
 static BOOL RUnder(UIView *view, UIView *parent) {
-    for (NSUInteger n = 0; view && n < 32; n++, view = view.superview) if (view == parent) return YES;
-    return NO;
+    return parent && [view isDescendantOfView:parent];
 }
 static BOOL RVisible(UIView *view) {
-    if (!view.window) return NO;
-    for (NSUInteger n = 0; view && n < 32; n++, view = view.superview)
-        if (view.hidden || view.alpha <= 0.01) return NO;
-    return view == nil;
+    UIWindow *w = view.window;
+    return w && !w.hidden && w.alpha > 0.01 && !view.hidden && view.alpha > 0.01;
 }
 static BOOL RRole(UIViewController *box, id config, UIViewController **rootOut, UIView **topOut) {
     UIViewController *root = box.parentViewController;
     long long page = 0, rootPage = 0, configPage = 0;
     if (!RExact(box, @"KSCubeBoxViewController") || !RExact(root, @"KSCubeRootViewController") ||
-        ![root.childViewControllers containsObject:box] ||
         !RNumber(box, @"cubePageId", &page) || page != 1 ||
         !RNumber(root, @"cubePageId", &rootPage) || rootPage != 200 ||
         !RKind(config, @"KSCubeBoxPageConfig") || !RNumber(config, @"cubePageId", &configPage) || configPage != 1 ||
         RGet(box, @"cubePageConfig") != config || RGet(box, @"cubeBoxPageConfig") != config) return NO;
-    id rootConfig = RGet(root, @"cubePageConfig"), rootChildren = RGet(rootConfig, @"childrenConfig");
-    if (!rootConfig || rootConfig != RGet(root, @"cubeBoxPageConfig") ||
-        !RABI(config, NSSelectorFromString(@"parent"), "@16@0:8") || RGet(config, @"parent") != rootConfig ||
-        ![rootChildren isKindOfClass:NSArray.class] || [rootChildren count] > 32) return NO;
-    NSUInteger membership = 0;
-    for (id child in rootChildren) if (child == config) ++membership;
-    if (membership != 1) return NO;
+    id rootConfig = RGet(root, @"cubePageConfig"), rootBoxConfig = RGet(root, @"cubeBoxPageConfig");
+    if (!rootConfig || rootConfig != rootBoxConfig ||
+        !RABI(config, NSSelectorFromString(@"parent"), "@16@0:8") || RGet(config, @"parent") != rootConfig) return NO;
     UIView *top = RGet(box, @"boxBarView");
     if (!box.viewIfLoaded || !root.viewIfLoaded || !RExact(top, @"KSCubeRFTopBarView") ||
         ![top isKindOfClass:UIView.class] || top.superview != box.viewIfLoaded || RGet(top, @"boxVC") != box) return NO;
@@ -128,7 +132,7 @@ static BOOL RIdle(KS999HCRState *s) {
     if (!RABI(s.config, callback, "@?16@0:8") ||
         !((id (*)(id, SEL))objc_msgSend)(s.config, callback)) return NO;
     UIWindow *window = s.box.viewIfLoaded.window;
-    if (!RLease(s) || RGet(s.root, @"selectedVC") != s.box || !window ||
+    if (!RLease(s) || RGet(s.root, @"selectedVC") != s.box || !window || !RVisible(s.root.viewIfLoaded) ||
         s.root.viewIfLoaded.window != window || s.top.window != window ||
         !RVisible(s.box.viewIfLoaded) || !RVisible(s.top) || s.box.isBeingDismissed || s.root.isBeingDismissed ||
         s.box.transitionCoordinator || s.root.transitionCoordinator) return NO;
@@ -182,7 +186,7 @@ static BOOL RMatches(KS999HCRState *s, NSArray *children, long long *selectedOut
         !RNumber(s.box, @"selectedIndex", &index) || !RNumber(s.top, @"selectedIndex", &topIndex) ||
         !RNumber(s.config, @"selectedIndex", &configIndex) || index < 0 || (NSUInteger)index >= items.count ||
         index != topIndex || index != configIndex || ![selected isKindOfClass:UIViewController.class] ||
-        selected.parentViewController != s.box || ![s.box.childViewControllers containsObject:selected] ||
+        selected.parentViewController != s.box ||
         !RNumber(selected, @"cubePageId", &selectedPage)) return NO;
     NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
     for (NSUInteger i = 0; i < children.count; i++) {
@@ -216,9 +220,10 @@ static NSArray *RButtons(UIView *top, NSArray *raw, NSArray *items, NSMutableSet
         rect = [window convertRect:rect toCoordinateSpace:window.screen.coordinateSpace];
         if (!isfinite(rect.origin.x) || !isfinite(rect.origin.y) || !isfinite(rect.size.width) || !isfinite(rect.size.height)) return nil;
         BOOL hidden = NO; CGFloat alpha = 1.0;
-        for (UIView *ancestor = view; ancestor; ancestor = ancestor.superview) {
-            hidden |= ancestor.hidden; alpha *= ancestor.alpha;
-        }
+        // Only compare the bound control and its known presentation surfaces.
+        UIView *container = view.superview;
+        hidden = view.hidden || container.hidden || top.hidden || window.hidden;
+        alpha = view.alpha * top.alpha * window.alpha * (container == top ? 1 : container.alpha);
         [result addObject:@{@"class": NSStringFromClass(object_getClass(view)),
                             @"hidden": @(view.hidden), @"alpha": @(view.alpha),
                             @"effectiveHidden": @(hidden), @"effectiveAlpha": @(alpha),
@@ -230,11 +235,8 @@ static NSDictionary *RProtection(KS999HCRState *s) {
     if (!RLease(s) || !s.top.window) return nil;
     id cfg = RGet(s.root, @"cubePageConfig");
     if (!cfg || cfg != RGet(s.root, @"cubeBoxPageConfig")) return nil;
-    id rootChildren = RGet(cfg, @"childrenConfig");
-    if (![rootChildren isKindOfClass:NSArray.class] || ![rootChildren count] || [rootChildren count] > 32) return nil;
-    NSMutableArray *controllers = [NSMutableArray array];
-    for (UIViewController *child in s.root.childViewControllers)
-        [controllers addObject:[NSValue valueWithNonretainedObject:child]];
+    UIViewController *selectedBox = RGet(s.root, @"selectedVC");
+    if (selectedBox != s.box || selectedBox.parentViewController != s.root) return nil;
     UIView *top = s.top;
     NSArray *items = RGet(top, @"viewItems"), *rawLeft = RGet(top, @"leftButtons");
     NSArray *peers = ks999_homeChannelProtectedRight(top, RGet(top, @"editBtn"), items,
@@ -243,8 +245,8 @@ static NSDictionary *RProtection(KS999HCRState *s) {
     NSMutableSet *seen = [NSMutableSet set];
     NSArray *left = RButtons(top, rawLeft, items, seen), *right = RButtons(top, peers, items, seen);
     if (!left || !right) return nil;
-    return @{@"window": s.top.window, @"rootConfig": cfg, @"rootChildren": [rootChildren copy],
-             @"controllers": [controllers copy], @"left": left, @"right": right};
+    return @{@"window": s.top.window, @"rootConfig": cfg,
+             @"selectedBox": selectedBox, @"left": left, @"right": right};
 }
 static BOOL RButtonMatch(NSArray *a, NSArray *b) {
     if (a.count != b.count) return NO;
@@ -265,8 +267,7 @@ static BOOL RButtonMatch(NSArray *a, NSArray *b) {
 static BOOL RProtected(KS999HCRState *s, NSDictionary *before) {
     NSDictionary *after = RProtection(s); // Compare to PRE-write baseline only.
     return before && after && before[@"window"] == after[@"window"] &&
-        before[@"rootConfig"] == after[@"rootConfig"] && RSame(before[@"rootChildren"], after[@"rootChildren"]) &&
-        [before[@"controllers"] isEqual:after[@"controllers"]] &&
+        before[@"rootConfig"] == after[@"rootConfig"] && before[@"selectedBox"] == after[@"selectedBox"] &&
         RButtonMatch(before[@"left"], after[@"left"]) && RButtonMatch(before[@"right"], after[@"right"]);
 }
 static void RLose(KS999HCRState *s) {
@@ -322,25 +323,24 @@ static void RFinish(KS999HCRState *s, NSUInteger revision, NSArray *sent,
     } @finally { RLose(s); }
 }
 static KS999HCRState *RFindConfig(id config) {
-    KS999HCRState *found = nil;
-    for (KS999HCRState *s in RStates.objectEnumerator.allObjects) {
-        if (s.config != config) continue;
-        if (found) { RLose(found); RLose(s); return nil; }
-        found = s;
-    }
-    return found;
+    return config ? [RByConfig objectForKey:config] : nil;
 }
 static KS999HCRState *RBind(UIViewController *box) {
     if (!RExact(box, @"KSCubeBoxViewController")) return nil;
     KS999HCRState *old = [RStates objectForKey:box];
     id config = RGet(box, @"cubeBoxPageConfig");
-    if (old && old.config == config) return old; // Lost binding cannot reacquire.
+    if (old && old.config == config) {
+        if (!config || RFindConfig(config) != old) { RLose(old); return nil; }
+        return old; // Lost binding cannot reacquire from its filtered snapshot.
+    }
     if (old) { if (old.config) [RRetiredConfigs addObject:old.config]; RLose(old); }
     if (!config || [RRetiredConfigs containsObject:config]) return nil;
     UIViewController *root = nil; UIView *top = nil;
     if (!RRole(box, config, &root, &top)) return nil;
     KS999HCRState *other = RFindConfig(config);
-    if (other && other.box != box) { RLose(other); return nil; }
+    if ((other && other.box != box) || (!other && [RManagedConfigs containsObject:config])) {
+        [RRetiredConfigs addObject:config]; RLose(other); return nil;
+    }
     NSArray *children = RGet(config, @"childrenConfig"), *stamps = RStamps(children, config);
     if (!stamps) return nil;
     // A newly bound home owner can replace a previously confirmed directory.
@@ -349,6 +349,8 @@ static KS999HCRState *RBind(UIViewController *box) {
     s.box = box; s.root = root; s.top = top; s.config = config;
     s.full = children; s.stamps = stamps; s.applied = children; s.revision = 1; s.pending = YES;
     [RStates setObject:s forKey:box];
+    [RByConfig setObject:s forKey:config];
+    [RManagedConfigs addObject:config];
     return s;
 }
 static void RRefreshOnce(KS999HCRState *s) {
@@ -391,35 +393,117 @@ static void RRefreshState(KS999HCRState *s) {
     }
 }
 
-static void RVisit(UIViewController *controller, NSUInteger depth, NSUInteger *budget, NSHashTable *seen, BOOL refresh) {
-    if (!controller || depth > 16 || !*budget || [seen containsObject:controller]) return;
-    --*budget; [seen addObject:controller];
-    if (!controller.viewIfLoaded) return;
-    if (RExact(controller, @"KSCubeBoxViewController")) {
-        KS999HCRState *s = nil;
-        @try { s = RBind(controller); if (refresh) RRefreshState(s); }
-        @catch (__unused NSException *exception) { if (s) RLose(s); }
+// The last live root can read the management directory while a pushed settings
+// controller has detached its view. A different window may not borrow the root.
+UIViewController *ks999_homeChannelRoot(void) {
+    if (!NSThread.isMainThread || !RInstalled) return nil;
+    UIViewController *root = RRoot;
+    UIWindow *window = RRootWindow;
+    if (!root || !window || window.hidden || window.alpha <= 0.01 || root.isBeingDismissed) return nil;
+    UIWindow *attached = root.viewIfLoaded.window;
+    if (attached && attached != window) return nil;
+    if (!attached) {
+        UINavigationController *nav = root.navigationController;
+        if (!nav || nav.viewIfLoaded.window != window || root.parentViewController != nav) return nil;
     }
-    NSArray *children = controller.childViewControllers;
-    if (children.count > 64) return;
-    for (UIViewController *child in children) RVisit(child, depth + 1, budget, seen, refresh);
-    RVisit(controller.presentedViewController, depth + 1, budget, seen, refresh);
-}
-static void RDiscover(BOOL refresh) {
-    NSUInteger budget = 256;
-    NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
     if (@available(iOS 13.0, *)) {
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if (![scene isKindOfClass:UIWindowScene.class] ||
-                (scene.activationState != UISceneActivationStateForegroundActive &&
-                 scene.activationState != UISceneActivationStateForegroundInactive)) continue;
-            NSArray *windows = [(UIWindowScene *)scene windows]; if (windows.count > 32) continue;
-            for (UIWindow *window in windows) {
-                if (window.hidden || window.alpha <= 0 || window.windowLevel != UIWindowLevelNormal) continue;
-                RVisit(window.rootViewController, 0, &budget, seen, refresh);
-            }
-        }
+        UIWindowScene *scene = window.windowScene;
+        if (!scene || (scene.activationState != UISceneActivationStateForegroundActive &&
+                       scene.activationState != UISceneActivationStateForegroundInactive)) return nil;
     }
+    return root;
+}
+UIViewController *ks999_boundHomeChannelBox(UIViewController *root) {
+    if (!NSThread.isMainThread || !root || root != RRoot) return nil;
+    UIViewController *box = RGet(root, @"selectedVC");
+    long long page = 0;
+    if (RExact(box, @"KSCubeBoxViewController") && box.parentViewController == root &&
+        RNumber(box, @"cubePageId", &page) && page == 1) return box;
+    box = RCurrentBox;
+    return box.parentViewController == root ? box : nil;
+}
+static BOOL RRemember(UIViewController *root) {
+    long long page = 0;
+    if (!RExact(root, @"KSCubeRootViewController") || !RNumber(root, @"cubePageId", &page) || page != 200) return NO;
+    UIWindow *window = root.viewIfLoaded.window;
+    if (!window || window.hidden || window.alpha <= 0.01) return NO;
+    if (@available(iOS 13.0, *)) {
+        if (!window.windowScene || window.windowScene.activationState == UISceneActivationStateBackground ||
+            window.windowScene.activationState == UISceneActivationStateUnattached) return NO;
+    }
+    if (root != RRoot || window != RRootWindow) {
+        if (RCurrentTop) ks999_syncHomeChannelCenter(RCurrentTop, NO);
+        RRoot = root; RRootWindow = window; RCurrentBox = nil; RCurrentTop = nil;
+        RLastSize = CGSizeZero;
+        RWasHomeSelected = NO;
+        ks999_invalidateHomeChannelCatalog();
+    }
+    return YES;
+}
+static BOOL RIsDirectoryConfig(id config) {
+    UIViewController *root = RRoot;
+    if (!root || !config) return NO;
+    id parent = RGet(root, @"cubeBoxPageConfig");
+    if (config == parent) return YES;
+    long long page = 0;
+    return parent && RGet(config, @"parent") == parent && RNumber(config, @"cubePageId", &page) && page == 1;
+}
+static void RSyncPresentation(KS999HCRState *s) {
+    if (!s || s.top != RCurrentTop || s.root != RRoot || s.box != RCurrentBox ||
+        s.processing || s.ownDepth || s.nativeDepth || s.updateDepth || RUpdateDepth) return;
+    UIView *top = s.top;
+    if (!top) return;
+    BOOL active = !s.lost && !s.protectionFailed && s.applied.count && s.applied.count < s.full.count &&
+        RGet(s.root, @"selectedVC") == s.box && top.window && top.window == RRootWindow &&
+        RBinding(s) && RSame(RGet(s.config, @"childrenConfig"), s.applied);
+    ks999_syncHomeChannelCenter(top, active);
+}
+// One main-queue handoff for a top event or unsettled transition. It always
+// resolves the current selection again and never replays a saved write.
+static void RSchedule(UIViewController *box) {
+    if (!box || RRefreshQueued) return;
+    RRefreshQueued = YES;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        RRefreshQueued = NO;
+        UIViewController *root = ks999_homeChannelRoot();
+        if (root) ks999_refreshHomeChannelsForController(root);
+    });
+}
+void ks999_homeChannelTopDidChange(UIView *top) {
+    if (!NSThread.isMainThread || !RInstalled || !top.window) return;
+    @try {
+        UIViewController *box = RGet(top, @"boxVC");
+        long long page = 0;
+        if (!RExact(box, @"KSCubeBoxViewController") || !RNumber(box, @"cubePageId", &page) || page != 1 ||
+            RGet(box, @"boxBarView") != top || top.superview != box.viewIfLoaded || !RRemember(box.parentViewController)) return;
+        KS999HCRState *s = [RStates objectForKey:box];
+        if (s && (s.processing || s.ownDepth || s.updateDepth || s.nativeDepth)) return;
+        if (s && RGet(box.parentViewController, @"selectedVC") == box) RSyncPresentation(s);
+        RSchedule(box);
+    } @catch (__unused NSException *e) { }
+}
+// No catalog, stamp or policy work on a stable layout, and no tree discovery.
+void ks999_homeChannelRootLayout(UIViewController *root) {
+    if (!NSThread.isMainThread || !RInstalled || !root.viewIfLoaded.window || RRefreshQueued) return;
+    @try {
+        if (root != RRoot || root.viewIfLoaded.window != RRootWindow) {
+            if (RRemember(root)) RSchedule(root);
+            return;
+        }
+        UIViewController *box = RGet(root, @"selectedVC");
+        long long page = 0;
+        if (!RExact(box, @"KSCubeBoxViewController") || !RNumber(box, @"cubePageId", &page) || page != 1) {
+            if (RWasHomeSelected && RCurrentTop) ks999_syncHomeChannelCenter(RCurrentTop, NO);
+            RWasHomeSelected = NO;
+            return;
+        }
+        BOOL returnedHome = !RWasHomeSelected || RCurrentBox != box;
+        RWasHomeSelected = YES;
+        KS999HCRState *s = [RStates objectForKey:box];
+        if (s && (s.ownDepth || s.nativeDepth || s.processing || s.updateDepth)) return;
+        if (returnedHome || RCurrentTop != RGet(box, @"boxBarView") || s.pending ||
+            !CGSizeEqualToSize(RLastSize, RCurrentTop.bounds.size)) RSchedule(box);
+    } @catch (__unused NSException *e) { }
 }
 
 static void RSetChildren(id config, SEL selector, id input) {
@@ -427,7 +511,7 @@ static void RSetChildren(id config, SEL selector, id input) {
     KS999HCRState *s = nil;
     id outgoing = input; NSDictionary *before = nil;
     NSUInteger revision = 0; long long previous = 0;
-    BOOL enhanced = NO, directOwn = NO;
+    BOOL enhanced = NO, directOwn = NO, directoryInput = NO;
     // PREPARE failures must never swallow the native setter invocation.
     @try {
         s = RFindConfig(config);
@@ -435,7 +519,10 @@ static void RSetChildren(id config, SEL selector, id input) {
             // The immediate own call is distinct from any nested native input.
             s.enteringOwn = NO; directOwn = YES;
         }
-        if (!s) { RDiscover(NO); s = RFindConfig(config); }
+        if (!s && RIsDirectoryConfig(config)) {
+            directoryInput = YES;
+            ks999_invalidateHomeChannelCatalog();
+        }
         // A lost writer cannot refresh its snapshot, but later native inputs
         // still revoke any read-only confirmation of its old full directory.
         if (!directOwn && s && (s.lost || s.protectionFailed)) ks999_invalidateHomeChannelCatalog();
@@ -486,6 +573,7 @@ static void RSetChildren(id config, SEL selector, id input) {
     @finally { if (s) --s.nativeDepth; }
     if (directOwn || !s || s.lost) {
         if (enhanced) s.projection = nil;
+        if (directoryInput && !RUpdateDepth) ks999_requestHomeChannelCatalog();
         return;
     }
     @try {
@@ -497,6 +585,7 @@ static void RSetChildren(id config, SEL selector, id input) {
             if (s.revision == revision && !s.lost && RSame(actual, outgoing)) s.applied = actual;
         }
         if (s.pending && !s.ownDepth && !s.updateDepth && !s.nativeDepth && !RUpdateDepth) RRefreshState(s);
+        if (s.box == RCurrentBox && !s.processing && !s.nativeDepth && !s.updateDepth) RSyncPresentation(s);
         if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
     } @catch (__unused NSException *exception) { RLose(s); }
 }
@@ -516,10 +605,22 @@ static void RUpdate(id box, SEL selector, id config) {
     // swallows an exception from the original call above.
     @try {
         if (!RUpdateDepth) {
+            if (RExact(box, @"KSCubeRootViewController")) {
+                if (RRemember(box)) {
+                    ks999_invalidateHomeChannelCatalog();
+                    RSchedule(box);
+                }
+                return;
+            }
+            long long page = 0;
+            if (!RExact(box, @"KSCubeBoxViewController") || !RNumber(box, @"cubePageId", &page) || page != 1) return;
             s = RBind(box);
             if (s && !s.lost) {
                 if (s.ownDepth || s.processing || s.nativeDepth) s.pending = YES;
-                else RRefreshState(s);
+                else {
+                    RRefreshState(s);
+                    if (s.top.window) RSchedule(box);
+                }
             }
             if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
         }
@@ -532,8 +633,7 @@ NSArray<NSDictionary<NSString *, id> *> *ks999_homeChannelRuntimeCatalog(UIViewC
     if (!s) {
         if (!config) return nil;
         if ([RRetiredConfigs containsObject:config]) return @[];
-        for (KS999HCRState *other in RStates.objectEnumerator.allObjects)
-            if (other.config == config) return @[];
+        if (RFindConfig(config) || [RManagedConfigs containsObject:config]) return @[];
         return nil;
     }
     @try {
@@ -544,8 +644,7 @@ NSArray<NSDictionary<NSString *, id> *> *ks999_homeChannelRuntimeCatalog(UIViewC
             s.nativeDepth || RUpdateDepth || s.protectionFailed || [RRetiredConfigs containsObject:config] ||
             (s.lost && !RSame(s.full, s.applied)) || !RBinding(s) || !RFullValid(s) ||
             !RMatches(s, s.applied, NULL)) return @[];
-        for (KS999HCRState *other in RStates.objectEnumerator.allObjects)
-            if (other != s && other.config == config) return @[];
+        if (RFindConfig(config) != s) return @[];
         NSMutableArray *entries = [NSMutableArray arrayWithCapacity:s.full.count];
         for (NSUInteger i = 0; i < s.full.count; i++) {
             id title = RGet(RGet(s.full[i], @"barConfig"), @"title");
@@ -570,20 +669,56 @@ void ks999_refreshHomeChannelsForController(UIViewController *controller) {
         dispatch_async(dispatch_get_main_queue(), ^{ ks999_refreshHomeChannelsForController(weakController); });
         return;
     }
-    if (!RInstalled || !controller) return;
-    // Existing root appearance/layout/finished callbacks enter here; no new hook.
-    UIViewController *ancestor = controller;
-    for (NSUInteger n = 0; ancestor.parentViewController && n < 16; n++) ancestor = ancestor.parentViewController;
-    NSUInteger budget = 256;
-    NSHashTable *seen = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
-    RVisit(ancestor, 0, &budget, seen, YES);
-    if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
+    if (!controller) return;
+    @try {
+        BOOL fromRoot = RExact(controller, @"KSCubeRootViewController");
+        UIViewController *root = fromRoot ? controller : controller.parentViewController;
+        if (!RExact(root, @"KSCubeRootViewController")) return;
+        if (RInstalled && !RRemember(root)) return;
+        UIViewController *box = RGet(root, @"selectedVC");
+        long long page = 0;
+        if (!RExact(box, @"KSCubeBoxViewController") || !RNumber(box, @"cubePageId", &page) || page != 1) {
+            if (fromRoot) {
+                if (RWasHomeSelected && RCurrentTop) ks999_syncHomeChannelCenter(RCurrentTop, NO);
+                RWasHomeSelected = NO;
+            }
+            if (fromRoot && RInstalled && !ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
+            return;
+        }
+        if ((!fromRoot && controller != box) || box.parentViewController != root) return;
+        UIView *top = RGet(box, @"boxBarView");
+        if (!RExact(top, @"KSCubeRFTopBarView") || RGet(top, @"boxVC") != box ||
+            top.superview != box.viewIfLoaded || !top.window || top.window != root.viewIfLoaded.window) return;
+        KS999HCRState *s = nil;
+        if (RInstalled) {
+            s = [RStates objectForKey:box];
+            if (RUpdateDepth || s.ownDepth || s.processing || s.nativeDepth || s.updateDepth) return;
+            // Ordinary inner swipes need no rebind, directory rebuild or gesture changes.
+            if (!fromRoot && RWasHomeSelected && RCurrentBox == box && s && !s.pending && RCurrentTop == top &&
+                s.top == top && s.config == RGet(box, @"cubeBoxPageConfig") && !s.lost && !s.protectionFailed) return;
+            if (RCurrentTop && RCurrentTop != top) ks999_syncHomeChannelCenter(RCurrentTop, NO);
+            RCurrentBox = box; RCurrentTop = top; RLastSize = top.bounds.size;
+            s = RBind(box);
+            if (s && s.pending && !s.lost) RRefreshState(s);
+            if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
+        } else if (!fromRoot) return;
+        // A synchronous native refresh may have selected a different page or top.
+        if (RGet(root, @"selectedVC") != box || top != RGet(box, @"boxBarView") ||
+            box.parentViewController != root || !top.window || top.window != root.viewIfLoaded.window) return;
+        RWasHomeSelected = YES;
+        ks999_homeChannelSortSelectionDidSettle(top);
+        if (s) RSyncPresentation(s);
+        else ks999_syncHomeChannelCenter(top, NO);
+    } @catch (__unused NSException *e) { }
 }
 void ks999_refreshHomeChannels(void) {
     if (!NSThread.isMainThread) { dispatch_async(dispatch_get_main_queue(), ^{ ks999_refreshHomeChannels(); }); return; }
     if (!RInstalled) return;
-    RDiscover(YES);
-    if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
+    UIViewController *box = RCurrentBox;
+    KS999HCRState *s = box ? [RStates objectForKey:box] : nil;
+    if (s && !s.lost) s.pending = YES;
+    UIViewController *root = ks999_homeChannelRoot();
+    if (root) ks999_refreshHomeChannelsForController(root);
 }
 BOOL ks999_installHomeChannelHooks(void) {
     if (!NSThread.isMainThread) return NO;
@@ -596,6 +731,9 @@ BOOL ks999_installHomeChannelHooks(void) {
     RRetiredConfigs = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
     RStates = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
                                   valueOptions:NSPointerFunctionsStrongMemory];
+    RManagedConfigs = [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality];
+    RByConfig = [NSMapTable mapTableWithKeyOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
+                                   valueOptions:NSPointerFunctionsWeakMemory];
     MSHookMessageEx(config, setter, (IMP)RSetChildren, (IMP *)&ROrigSet);
     MSHookMessageEx(box, update, (IMP)RUpdate, (IMP *)&ROrigUpdate);
     RInstalled = YES;

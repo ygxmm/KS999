@@ -2,6 +2,8 @@
 #import "KS999HomeChannelPreferences.h"
 #import <UIKit/UIKit.h>
 #import "KS999HomeChannelButtons.h"
+#import "KS999HomeChannelCenter.h"
+#import "KS999HomeChannelRuntime.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <substrate.h>
@@ -27,6 +29,7 @@
 
 static NSMapTable<UIView *, KS999HCSortState *> *HCSStates;
 static id HCSObserver;
+static __weak UIView *HCSCurrentTop;
 static BOOL HCSInstalled;
 typedef void (*HCSNative)(id, SEL);
 static HCSNative HCSOrigEdit, HCSOrigChildren, HCSOrigWindow;
@@ -68,9 +71,7 @@ static BOOL HCSExact(id obj, NSString *name) {
     return obj && cls && object_getClass(obj) == cls;
 }
 static BOOL HCSUnder(UIView *view, UIView *top) {
-    for (NSUInteger n = 0; view && n < 8; ++n, view = view.superview)
-        if (view == top) return YES;
-    return NO;
+    return top && [view isDescendantOfView:top];
 }
 static BOOL HCSEditRoleValid(UIView *top, UIView *edit) {
     // Native editBtn may join rightButtons. An empty protected list is valid.
@@ -84,7 +85,6 @@ static BOOL HCSOwner(UIView *top, UIViewController **outBox, UIViewController **
     if (!HCSExact(box, @"KSCubeBoxViewController") || ![box isKindOfClass:UIViewController.class]) return NO;
     UIViewController *root = [box parentViewController];
     if (!HCSExact(root, @"KSCubeRootViewController") || !HCSPage(box, 1) || !HCSPage(root, 200) ||
-        ![root.childViewControllers containsObject:box] ||
         HCSGet(box, @"boxBarView") != top || ![box viewIfLoaded] || top.superview != [box viewIfLoaded]) return NO;
     id config = HCSGet(box, @"cubeBoxPageConfig");
     if (!config || HCSGet(box, @"cubePageConfig") != config) return NO;
@@ -162,6 +162,7 @@ static void HCSPass(KS999HCSortState *s, NSUInteger revision) {
     if (!HCSCurrent(s, revision) || !valid) return;
     // Publish the cleanup lease BEFORE mutation. Reentrant refresh only queues a
     // NEW revision; the old stack cannot reacquire authority after setHidden:.
+    HCSCurrentTop = top;
     s.owned = YES;
     edit.hidden = YES;
 }
@@ -179,8 +180,12 @@ static void HCSTail(KS999HCSortState *s) {
         @finally { s.depth--; }
     }
 }
-static void HCSRefresh(UIView *top) {
+// The selected root and the native top hooks share one writer. Never rebase
+// blocked state just because a preference notification arrived.
+void ks999_syncHomeChannelSort(UIView *top) {
+    if (!NSThread.isMainThread || !HCSInstalled) return;
     if (!HCSExact(top, @"KSCubeRFTopBarView")) return;
+    HCSCurrentTop = top;
     KS999HCSortState *s = HCSState(top);
     NSUInteger revision = ++s.revision;
     if (s.depth) { s.pending = YES; return; }
@@ -201,8 +206,28 @@ static void HCSCompleteNative(KS999HCSortState *s) {
         HCSUnder(edit, top) && HCSEditRoleValid(top, edit);
     if (!HCSCurrent(s, revision)) { s.pending = YES; return; }
     if (!valid) { HCSLose(s); return; }
+    HCSCurrentTop = top;
     s.blocked = NO; s.pending = NO;
     HCSPass(s, revision); // Re-read current baseline, selection and latest pref.
+}
+void ks999_homeChannelSortSelectionDidSettle(UIView *top) {
+    if (!NSThread.isMainThread || !HCSInstalled || !HCSExact(top, @"KSCubeRFTopBarView")) return;
+    UIViewController *box = nil, *root = nil; id config = nil;
+    if (!HCSOwner(top, &box, &root, &config) || HCSGet(root, @"selectedVC") != box ||
+        !top.window || box.viewIfLoaded.window != top.window || root.viewIfLoaded.window != top.window ||
+        top.window.hidden || top.window.alpha <= 0.01 || root.isBeingDismissed || box.isBeingDismissed ||
+        root.transitionCoordinator || box.transitionCoordinator) return;
+    if (@available(iOS 13.0, *))
+        if (top.window.windowScene.activationState != UISceneActivationStateForegroundActive) return;
+    KS999HCSortState *s = HCSState(top);
+    if (s.depth) { ++s.revision; s.pending = YES; return; }
+    if (s.top != top || (s.owned && (s.root != root || s.box != box || s.config != config))) {
+        HCSLose(s); return;
+    }
+    s.depth++;
+    @try { HCSEnhance(s, ^{ HCSCompleteNative(s); }); }
+    @finally { s.depth--; }
+    HCSTail(s);
 }
 static void HCSWrap(id self, SEL cmd, HCSNative orig) {
     if (!NSThread.isMainThread || !HCSExact(self, @"KSCubeRFTopBarView")) { HCSCallNative(self, cmd, orig); return; }
@@ -217,12 +242,15 @@ static void HCSWrap(id self, SEL cmd, HCSNative orig) {
     }
     s.depth++;
     @try {
+        // Release our own horizontal delta before native code calculates its layout.
+        ks999_syncHomeChannelCenter(self, NO);
         HCSEnhance(s, ^{ HCSReturn(s, revision); });
         if (s.owned) HCSLose(s);
         HCSCallNative(self, cmd, orig);
         HCSEnhance(s, ^{ HCSCompleteNative(s); });
     } @finally { s.depth--; }
     HCSTail(s);
+    ks999_homeChannelTopDidChange(self);
 }
 static void HCSEdit(id self, SEL cmd) { HCSWrap(self, cmd, HCSOrigEdit); }
 static void HCSChildren(id self, SEL cmd) { HCSWrap(self, cmd, HCSOrigChildren); }
@@ -233,8 +261,9 @@ void ks999_refreshHomeChannelSorts(void) {
         dispatch_async(dispatch_get_main_queue(), ^{ ks999_refreshHomeChannelSorts(); }); return;
     }
     if (!HCSInstalled) return;
-    // Weak key snapshots retain objects only for this call, including offscreen tops.
-    for (UIView *top in HCSStates.keyEnumerator.allObjects) HCSRefresh(top);
+    // Also permit OFF to release a previously owned offscreen button.
+    UIView *top = HCSCurrentTop;
+    if (top) ks999_syncHomeChannelSort(top);
 }
 BOOL ks999_installHomeChannelSortHooks(void) {
     if (!NSThread.isMainThread) return NO;

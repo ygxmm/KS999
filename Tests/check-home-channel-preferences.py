@@ -17,6 +17,7 @@ NOTE = 'com.ygxmm.ks999.home_channel_preferences_changed'
 
 
 DIRECTORY = (ROOT / 'Sources/KS999HomeChannelDirectory.m').read_text()
+RUNTIME = (ROOT / 'Sources/KS999HomeChannelRuntime.m').read_text()
 READER = DIRECTORY[DIRECTORY.index('static BOOL HCABI'):]
 
 
@@ -26,6 +27,18 @@ def reader_section(start, end):
 
 def section(start, end):
     return SOURCE[SOURCE.index(start):SOURCE.index(end, SOURCE.index(start))]
+
+
+def directory_body(signature):
+    start = DIRECTORY.index('{', DIRECTORY.index(signature))
+    depth = 0
+    for match in re.finditer(r'[{ }]', DIRECTORY[start:]):
+        token = match.group()
+        if token == '{': depth += 1
+        elif token == '}':
+            depth -= 1
+            if depth == 0: return DIRECTORY[start:start + match.start() + 1]
+    raise AssertionError('unclosed ' + signature)
 
 
 class SourceContract(unittest.TestCase):
@@ -105,16 +118,17 @@ class SourceContract(unittest.TestCase):
         self.assertNotIn('class_getClassMethod', code)
 
     def test_owner_members_order_and_selection(self):
-        code = reader_section('static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox', 'static BOOL HCVisit')
+        code = directory_body('HCCatalogForBox')
         for token in ('HCExact(box, @"KSCubeBoxViewController")', 'box.parentViewController',
                       'HCExact(root, @"KSCubeRootViewController")', 'boxPage != 1', 'rootPage != 200',
                       'HCExact(top, @"KSCubeRFTopBarView")', 'HCObject(top, @"boxVC") != box',
                       'HCObject(box, @"boxBarView")', '(boxView.window && boxView.window != window)',
                       '(rootView.window && rootView.window != window)',
-                      '([top window] && [top window] != window)', '[root.childViewControllers containsObject:box]',
+                      '([top window] && [top window] != window)',
+                      '[selected parentViewController] != box',
                       '@"viewItems"', '@"selectedIndex"',
                       'itemPage != selectedPage', 'HCUnder(item, top)', 'containsObject:identity',
-                      'box.childViewControllers', '@"cubeBoxPageConfig"', '@"cubePageConfig"',
+                      '@"cubeBoxPageConfig"', '@"cubePageConfig"',
                       '![a isEqualToArray:b]'):
             self.assertIn(token, code)
         self.assertNotIn('HCObject(root, @"selectedVC") != box', code)
@@ -132,57 +146,57 @@ class SourceContract(unittest.TestCase):
         self.assertNotIn('商城', DIRECTORY)
 
     def test_native_order_is_preserved_with_one_to_thirty_two_items(self):
-        entries = reader_section('static NSArray<NSDictionary<NSString *, id> *> *HCEntries',
-                          'static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox')
-        owner = reader_section('static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox',
-                        'static BOOL HCVisit')
-        self.assertIn('[children count] < 1', entries)
-        self.assertIn('[children count] > 32', entries)
-        self.assertIn('[items count] < 1', owner)
-        self.assertIn('[items count] > 32', owner)
-        self.assertIn('for (NSUInteger i = 0; i < items.count; i++)', entries)
-        self.assertIn('id child = children[i], item = items[i]', entries)
-        self.assertIn('[entries addObject:', entries)
-        self.assertIn('return [entries copy]', entries)
-        directory = READER
-        self.assertNotRegex(directory, r'sort(?:ed|Using)|reverseObjectEnumerator|count\]\s*[!=]=\s*5')
+        entries = directory_body('HCEntries')
+        owner = directory_body('HCCatalogForBox')
+        direct = directory_body('ks999_readLiveHomeChannelCatalog')
+        for token in ('[children count] < 1', '[children count] > 32',
+                      'for (NSUInteger i = 0; i < [children count]; i++)',
+                      'id child = children[i], item = items ? items[i] : nil',
+                      '(items && (!HCPage(item', 'childPage != itemPage',
+                      'HCObject(barConfig, @"title")', 'return [entries copy]'):
+            self.assertIn(token, entries)
+        for token in ('children.count > 32', 'candidatePage != 1', 'if (config) return @[];',
+                      'index = (long long)i;', 'children[(NSUInteger)index] != config', 'nodes[@(index)]',
+                      'HCEntries(config, nil)', 'return HCCatalogForBox(box, window)'):
+            self.assertIn(token, direct)
+        self.assertIn('HCEntries(boxConfig, items)', owner)
+        self.assertNotRegex(DIRECTORY, r'sort(?:ed|Using)|reverseObjectEnumerator|count\\]\\s*[!=]=\\s*5')
 
     def test_complete_native_catalog_not_filtered_by_hidden_preferences(self):
-        # A future runtime filter needs a separate contract; no hidden-item cache.
-        directory = READER
+        # Complete native config remains independent of channel preference values.
         for forbidden in ('ks999_hiddenHomeChannelIDs', 'ks999_isHomeChannelHidden',
-                          'KS999HiddenHomeChannelIDsKey', 'NSUserDefaults', 'minusSet:'):
-            self.assertNotIn(forbidden, directory)
+                          'KS999HiddenHomeChannelIDsKey', 'minusSet:'):
+            self.assertNotIn(forbidden, DIRECTORY)
 
-    def test_runtime_management_catalog_precedes_filtered_live_fallback(self):
+    def test_runtime_management_catalog_precedes_native_fallback(self):
         self.assertIn('#import "KS999HomeChannelRuntime.h"', DIRECTORY)
-        owner = reader_section('static NSArray<NSDictionary<NSString *, id> *> *HCCatalogForBox', 'static BOOL HCVisit')
+        owner = directory_body('HCCatalogForBox')
         managed = owner.index('ks999_homeChannelRuntimeCatalog(box, currentConfig)')
         fallback = owner.index('HCEntries(boxConfig, items)')
         self.assertLess(managed, fallback)
         self.assertIn('if (managed != nil)', owner)
-        self.assertIn('if (boxConfig && pageConfig && boxConfig != pageConfig) return @[];', owner)
         self.assertIn('return managed;', owner)
-        self.assertNotIn('managed.count', owner) # Empty is lease refusal, not permission to fallback.
+        self.assertNotIn('managed.count', owner)
 
-    def test_catalog_read_only_bounded_with_live_capability_guards(self):
-        code = READER
-        for token in ('controller.viewIfLoaded', 'controller.childViewControllers',
-                      'controller.presentedViewController', 'depth > 16', 'NSUInteger budget = 256',
-                      'UISceneActivationStateForegroundActive', 'UIWindowScene.class',
-                      'window.rootViewController', '![*result isEqualToArray:candidate]',
-                      'if (!NSThread.isMainThread) return @[]', '@catch',
-                      'if (!HCVisit(window.rootViewController, window, 0, &budget, seen, &result)) return @[]'):
+    def test_catalog_read_only_uses_only_bound_root_config_and_map(self):
+        code = directory_body('ks999_readLiveHomeChannelCatalog')
+        owner = directory_body('HCCatalogForBox')
+        self.assertIn('HCEntries(boxConfig, items)', owner)
+        for token in ('ks999_homeChannelRoot()', 'root.transitionCoordinator',
+                      'index = (long long)i;', 'children[(NSUInteger)index] != config',
+                      'ks999_boundHomeChannelBox(root)', 'HCObject(root, @"subNodesMap")',
+                      'nodes[@(index)]', 'box.parentViewController != root',
+                      'ks999_homeChannelRuntimeCatalog(box, config)', 'HCEntries(config, nil)'):
             self.assertIn(token, code)
-        self.assertNotIn('HCConfigTitlePathHasDeviceEvidence', DIRECTORY)
-        self.assertNotRegex(DIRECTORY, r'static\s+const\s+BOOL\s+\w*(?:Evidence|Verified|Enabled)\w*\s*=')
-        self.assertLess(code.index('HCABI(object, selector, "@16@0:8")'), code.index('objc_msgSend'))
-        self.assertIn('if (!candidate.count || (*result && ![*result isEqualToArray:candidate])) return NO', code)
-        for forbidden in ('setObject:', 'setBool:', 'loadViewIfNeeded', 'valueForKey:',
-                          'addSubview:', 'objc_setAssociatedObject', 'dispatch_sync'):
-            self.assertNotIn(forbidden, code)
-        self.assertNotRegex(code, r'\.view\b|\[\w+ view\]')
-        self.assertNotRegex(DIRECTORY, r'static\s+(?:UIView|UIViewController|UIWindow|id)\s*\*?\s*\w+\s*;')
+        self.assertIn('HCPage(selected, @"cubePageId", &selectedPage)', owner)
+        reachable = code + directory_body('HCEntries')
+        for forbidden in ('controller.childViewControllers', 'controller.presentedViewController',
+                          'childViewControllers', 'viewControllers', 'HCVisit', 'RVisit', 'RDiscover',
+                          'subviews', 'loadViewIfNeeded', 'valueForKey:', 'objc_setAssociatedObject'):
+            self.assertNotIn(forbidden, DIRECTORY + RUNTIME)
+        self.assertNotRegex(reachable, r'\b(?:setObject:|setBool:|setHidden:|setFrame:)')
+        self.assertIn('if (!HCABI(object, selector, "@16@0:8")) return nil;', READER)
+        self.assertIn('if (!HCABI(object, selector, "q16@0:8")) return NO;', READER)
 
 
 # Everything below is an independent Python FAKE, not a bridge to Objective-C.

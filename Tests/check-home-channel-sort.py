@@ -108,10 +108,22 @@ class SourceContract(unittest.TestCase):
         apply = CODE[CODE.index('static void HCSPass'):CODE.index('static void HCSTail')]
         self.assertNotIn('@"selectedVC"', owner)
         self.assertNotIn('.window', owner)
-        self.assertIn('[root.childViewControllers containsObject:box]', owner)
+        self.assertIn('HCSGet(box, @"boxBarView") != top', owner)
         self.assertIn('HCSGet(root, @"selectedVC") != box', apply)
 
-    def test_latest_pref_main_and_no_default_write(self):
+    def test_selected_home_completion_is_the_only_blocked_reentry(self):
+        self.assertIn('FOUNDATION_EXPORT void ks999_homeChannelSortSelectionDidSettle(UIView *top);', H)
+        settle = CODE[CODE.index('void ks999_homeChannelSortSelectionDidSettle'):CODE.index('static void HCSWrap')]
+        for token in ('HCSOwner(top, &box, &root, &config)', 'HCSGet(root, @"selectedVC") != box',
+                      'box.viewIfLoaded.window != top.window', 'root.viewIfLoaded.window != top.window',
+                      'root.transitionCoordinator || box.transitionCoordinator',
+                      's.config != config', 'HCSCompleteNative(s)'):
+            self.assertIn(token, settle)
+        self.assertNotIn('HCSStates.keyEnumerator', CODE)
+        self.assertIn('ks999_homeChannelSortSelectionDidSettle(top)',
+                      (ROOT / 'Sources/KS999HomeChannelRuntime.m').read_text())
+
+
         self.assertIn('queue:NSOperationQueue.mainQueue', CODE)
         self.assertIn('dispatch_async(dispatch_get_main_queue()', CODE)
         self.assertIn('ks999_refreshHomeChannelSorts();', CODE)
@@ -277,6 +289,12 @@ class FakeSort:
         self.blocked = self.pending = False
         self.step(self.revision)
 
+    def selection_settled(self):
+        t = self.top()
+        if not t or not t.owner or not t.selected or not t.visible or t.root is None:
+            return
+        self.complete_native()
+
     def native(self, action=lambda: None):
         self.revision += 1
         revision = self.revision
@@ -305,6 +323,20 @@ class IndependentFakeModel(unittest.TestCase):
     def setUp(self):
         self.t = Top()
         self.s = FakeSort(self.t)
+
+    def test_profile_to_home_selection_completes_blocked_lease_without_global_hook(self):
+        self.t.selected = False
+        self.s.pref(True)
+        self.s.native()
+        self.assertFalse(self.t.edit.hidden)
+        self.assertFalse(self.s.owned)
+        self.t.selected = True
+        self.s.selection_settled()
+        self.assertTrue(self.t.edit.hidden)
+        self.assertTrue(self.s.owned)
+        self.s.pref(False)
+        self.assertFalse(self.t.edit.hidden)
+        self.assertEqual(self.t.edit.writes, [True, False])
 
     def test_default_off_zero_writes_and_native_once(self):
         self.s.refresh()

@@ -47,12 +47,10 @@ class Integration(unittest.TestCase):
         self.assertIn('HCObject(barConfig, @"title")',directory)
     def test_documentation_separates_source_from_device_acceptance(self):
         doc=(P/'README.md').read_text()
-        for token in ('自定义隐藏','导航入口','至少保留一个频道',
-                      '原生频道列表','完整目录','未编译','源码候选','保护检查未通过'):
+        for token in ('自定义隐藏','精准 root/home 绑定','完整频道目录','至少保留一个频道',
+                      '不扫描 controller/view/window 树','子页用快手原生设置行',
+                      '父级测试集与独立事件模型通过','广告 updatePendant','未编译或安装验收'):
             self.assertIn(token,doc)
-        self.assertNotIn('运行消费尚未接入',doc)
-        self.assertNotIn('排序按钮隐藏尚未接入',doc)
-
     def test_optional_runtime_and_sort_install_before_legacy_settings_gate(self):
         main=(P/'Hooks/KS999Main.xm').read_text()
         start=main.index('static BOOL ks999_installHooks(void)')
@@ -65,12 +63,22 @@ class Integration(unittest.TestCase):
 
     def test_existing_stable_callbacks_only_one_refresh_each(self):
         hooks=(P/'Hooks/KS999ViewportHooks.xm').read_text()
-        for name in ('p_finishedSwitchVCTransitionWithSelectedIndex:', 'viewDidAppear:', 'viewDidLayoutSubviews'):
-            start=hooks.index('- (void)'+name)
-            block=hooks[start:hooks.index('\n}',start)]
-            self.assertEqual(block.count('%orig'),1)
-            self.assertEqual(block.count('ks999_refreshHomeChannelsForController(self);'),1)
-        self.assertEqual(hooks.count('ks999_refreshHomeChannelsForController(self);'),3)
+        rootBlock=hooks[hooks.index('- (void)viewDidLayoutSubviews'):hooks.index('\n}',hooks.index('- (void)viewDidLayoutSubviews'))]
+        self.assertEqual(rootBlock.count('%orig'),1)
+        self.assertIn('ks999_homeChannelRootLayout(self);',rootBlock)
+        self.assertNotIn('RVisit(',rootBlock)
+        self.assertNotIn('RDiscover(',rootBlock)
+        pageStart=hooks.index('- (void)p_finishedSwitchVCTransitionWithSelectedIndex:')
+        pageBlock=hooks[pageStart:hooks.index('\n}',pageStart)]
+        self.assertEqual(pageBlock.count('%orig'),1)
+        self.assertEqual(pageBlock.count('ks999_refreshHomeChannelsForController(self);'),1)
+        runtime=(P/'Sources/KS999HomeChannelRuntime.m').read_text()
+        selected=runtime[runtime.index('void ks999_refreshHomeChannelsForController('):runtime.index('void ks999_refreshHomeChannels(void)')]
+        self.assertIn('ks999_homeChannelSortSelectionDidSettle(top);',selected)
+        self.assertLess(selected.index('RGet(root, @"selectedVC") != box'),selected.index('ks999_homeChannelSortSelectionDidSettle(top);'))
+        self.assertNotIn('RDiscover(',runtime)
+        self.assertNotIn('RVisit(',runtime)
+        self.assertNotIn('HCVisit(', (P/'Sources/KS999HomeChannelDirectory.m').read_text())
 
     def test_runtime_full_directory_and_no_global_swipe_veto(self):
         runtime=(P/'Sources/KS999HomeChannelRuntime.m').read_text()

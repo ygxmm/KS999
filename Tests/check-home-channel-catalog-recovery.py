@@ -408,8 +408,10 @@ class SourceContracts(unittest.TestCase):
         for getter in ("childrenConfig", "viewItems", "selectedIndex", "selectedVC", "cubePageId"):
             self.assertIn('@"' + getter + '"', raw)
         for check in ("RStamps", "RSame", "RNumber", "RExact", "RUnder",
-                      "parentViewController", "childViewControllers", "containsObject"):
+                      "parentViewController", "selected.parentViewController"):
             self.assertIn(check, matches)
+        self.assertNotIn("childViewControllers", matches)
+        self.assertNotIn("viewControllers", matches)
         coherent = self.body("RCoherent")
         self.assertRegex(coherent, r'\bRLease\s*\(')
         self.assertRegex(coherent, r'\bRMatches\s*\(')

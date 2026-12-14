@@ -49,30 +49,42 @@ class DirectoryAndRefreshContracts(unittest.TestCase):
         self.assertIn('ks999_updateCatalogFromSnapshot', changed)
         update = body(PAGE, '- (void)ks999_updateCatalogFromSnapshot {')
         replace = body(update, 'if (latest.count && ![latest isEqualToArray:self.catalog])')
-        self.assertRegex(replace, r'self.catalog = latest;\s+\[self.tableView reloadSections:')
-        self.assertIn('indexSetWithIndex:0', replace)
-        self.assertEqual(PAGE.count('reloadSections:'), 1)
+        self.assertRegex(replace, r'self.catalog = latest;\s+self.bindingsInvalidated = YES;')
+        self.assertEqual(update.count('self.bindingsInvalidated = YES;'), 1)
+        self.assertEqual(update.count('[self ks999_rebuildRows]'), 1)
+        self.assertIn('if (self.bindingsInvalidated) [self ks999_rebuildRows];', update)
+        self.assertNotIn('reloadSections:', PAGE)
         assert_absent(self, 'reloadData', PAGE)
 
     def test_equal_confirmation_notification_only_syncs_controls(self):
         update = body(PAGE, '- (void)ks999_updateCatalogFromSnapshot {')
         self.assertLess(update.index('self.catalogConfirmed = latest.count && ks999_homeChannelCatalogIsConfirmed();'),
                         update.index('if (latest.count && ![latest isEqualToArray:self.catalog])'))
+        self.assertIn('[self ks999_syncVisibleSwitches]', update)
         sync = body(PAGE, '- (void)ks999_syncVisibleSwitches {')
-        for token in ('ks999_isHomeChannelHidden(identifier)', 'toggle.enabled = confirmed',
-                      'ks999_isHomeChannelSortHidden()', 'toggle.enabled = YES'):
-            self.assertIn(token, sync)
-        self.assertNotIn('reloadSections:', sync)
-        self.assertNotIn('ks999_requestHomeChannelCatalog', sync)
+        self.assertIn('[self ks999_readBack]', sync)
+        read = body(PAGE, '- (void)ks999_readBack {')
+        for token in ('[snapshot isEqualToArray:self.catalog]', 'ks999_homeChannelCatalogIsConfirmed()',
+                      'ks999_isHomeChannelHidden(binding.channelID)', 'cell.rightSwitch.enabled = confirmed',
+                      'binding.retryGesture.enabled = !confirmed', 'ks999_isHomeChannelSortHidden()',
+                      'sortCell.rightSwitch.enabled = YES', 'binding.item.currentValue = @(value)',
+                      'sort.item.currentValue = @(value)', '[cell.rightSwitch setOn:value animated:NO]',
+                      '[sortCell.rightSwitch setOn:value animated:NO]'):
+            self.assertIn(token, read)
+        for forbidden in ('ks999_rebuildRows', 'ks999_requestHomeChannelCatalog', 'ks999_setHomeChannel'):
+            self.assertNotIn(forbidden, sync + read)
 
     def test_stale_row_during_shrink_is_checked_before_reading_title_or_id(self):
-        cell = body(PAGE, '- (UITableViewCell *)tableView:')
-        self.assertNotIn('self.catalog[', cell)
-        bind = body(PAGE, '- (void)ks999_bindCell:')
-        self.assertLess(bind.index('(NSUInteger)indexPath.row >= self.catalog.count'),
-                        bind.index('self.catalog[(NSUInteger)indexPath.row]'))
-        self.assertIn('entry[@"title"]', bind)
-        self.assertIn('entry[@"id"]', bind)
+        build = body(PAGE, '- (void)ks999_buildNativeRows {')
+        self.assertLess(build.index('index < self.catalog.count'), build.index('self.catalog[index]'))
+        for token in ('raw[@"title"]', 'raw[@"id"]', 'channelID:identifier index:index sort:NO',
+                      '[newBindings addObject:binding]', 'newBindings.count != self.catalog.count'):
+            self.assertIn(token, build)
+        for signature in ('- (BOOL)ks999_binding:', '- (void)ks999_readBack {'):
+            check = body(PAGE, signature)
+            self.assertLess(check.index('binding.channelIndex >= self.catalog.count'),
+                            check.index('self.catalog[binding.channelIndex]'))
+            self.assertIn('[entry[@"id"] isEqualToString:binding.channelID]', check)
 
     def test_catalog_requests_are_lifecycle_or_unconfirmed_channel_row_only(self):
         for stale in ('catalogAttempt', 'scheduleCatalogRetry', 'dispatch_after(', 'ks999_refresh'):
@@ -83,11 +95,17 @@ class DirectoryAndRefreshContracts(unittest.TestCase):
             self.assertIn(token, request)
         appeared = body(PAGE, '- (void)ks999_finishAppearance {')
         self.assertIn('ks999_requestCatalogIfNeeded', appeared)
-        tap = body(PAGE, 'didSelectRowAtIndexPath:')
-        self.assertIn('indexPath.section != 0', tap)
-        self.assertIn('MAX(self.catalog.count, (NSUInteger)1)', tap)
-        self.assertIn('!ks999_homeChannelCatalogIsConfirmed()', tap)
-        self.assertIn('ks999_requestCatalogIfNeeded', tap)
+        self.assertEqual(PAGE.count('ks999_requestHomeChannelCatalog()'), 1)
+        tap = body(PAGE, '- (void)ks999_channelRowTapped:')
+        for guard in ('gesture.bindingOwner != self', 'gesture.bindingGeneration != self.bindingGeneration',
+                      'gesture.view != binding.cell', 'binding.retryGesture != gesture', 'binding.sortBinding',
+                      '[self.bindings objectForKey:binding.cell] != binding', 'ks999_homeChannelCatalogIsConfirmed()'):
+            self.assertLess(tap.index(guard), tap.index('[self ks999_requestCatalogIfNeeded]'))
+        empty = body(PAGE, '- (KS999HomeChannelRetryRow *)ks999_makeEmptyRetryRow')
+        for guard in ('retry != page.retryRow', 'retry.window != page.viewIfLoaded.window',
+                      'ks999_isCurrentPage', 'ks999_homeChannelCatalogIsConfirmed()'):
+            self.assertLess(empty.index(guard), empty.index('[page ks999_requestCatalogIfNeeded]'))
+        self.assertNotIn('ks999_setHomeChannel', tap + empty)
         prompt = body(PAGE, '- (void)ks999_updateRetryPrompt {')
         self.assertIn('self.catalog.count && !self.catalogConfirmed', prompt)
         self.assertIn('轻点任一频道行重试', prompt)
@@ -121,7 +139,7 @@ class DirectoryAndRefreshContracts(unittest.TestCase):
 
     def test_switch_writes_read_back_in_place_for_both_values_and_failures(self):
         changed = body(PAGE, '- (void)ks999_switchChanged:')
-        self.assertIn('BOOL saved = ks999_setHomeChannelHidden(identifier, desired);', changed)
+        self.assertIn('BOOL saved = ks999_isHomeChannelHidden(identifier) == desired || ks999_setHomeChannelHidden(identifier, desired);', changed)
         channel_write = changed[changed.index('BOOL saved ='):]
         self.assertIn('[self ks999_syncVisibleSwitches]', channel_write)
         self.assertIn('if (!saved)', channel_write)
@@ -130,14 +148,18 @@ class DirectoryAndRefreshContracts(unittest.TestCase):
         self.assertNotIn('reloadData', changed)
         self.assertNotIn('reloadSections:', changed)
         self.assertNotIn('ks999_requestHomeChannelCatalog', changed)
-        sort = changed[changed.index('if (sender.sortBinding)'):changed.index('NSString *identifier')]
-        self.assertIn('ks999_setHomeChannelSortHidden(desired);', sort)
+        sort = body(changed, 'if (binding.sortBinding)')
+        self.assertIn('if (ks999_isHomeChannelSortHidden() != desired) ks999_setHomeChannelSortHidden(desired);', sort)
         self.assertIn('ks999_syncVisibleSwitches', sort)
+        self.assertIn('return;', sort)
+        self.assertNotIn('ks999_homeChannelCatalog', sort)
         self.assertNotIn('reload', sort)
 
     def test_cached_unconfirmed_rows_are_readable_but_not_writable(self):
-        bind = body(PAGE, '- (void)ks999_bindCell:')
-        self.assertIn('toggle.enabled = sort || self.catalogConfirmed;', bind)
+        bind = body(PAGE, '- (KS999HomeChannelBinding *)ks999_makeBindingWithTitle:')
+        self.assertIn('cell.rightSwitch.enabled = sort || self.catalogConfirmed;', bind)
+        self.assertIn('gesture.enabled = !self.catalogConfirmed;', bind)
+        self.assertIn('if (!sort)', bind)
         changed = body(PAGE, '- (void)ks999_switchChanged:')
         self.assertLess(changed.index('!ks999_homeChannelCatalogIsConfirmed()'),
                         changed.index('ks999_setHomeChannelHidden(identifier, desired)'))
@@ -146,12 +168,17 @@ class DirectoryAndRefreshContracts(unittest.TestCase):
         invalidate = body(PAGE, '- (void)ks999_invalidateBindings {')
         self.assertIn('self.bindingGeneration += 1;', invalidate)
         self.assertIn('self.bindingsInvalidated = YES;', invalidate)
-        self.assertIn('ks999_clearBinding', invalidate)
+        self.assertIn('[self.bindings removeAllObjects]', invalidate)
         disappeared = body(PAGE, '- (void)viewWillDisappear:')
+        self.assertIn('self.pageVisible = NO;', disappeared)
         self.assertIn('ks999_invalidateBindings', disappeared)
+        self.assertNotIn('ks999_removeRenderedRows', disappeared + invalidate)
         finish = body(PAGE, '- (void)ks999_finishAppearance {')
-        self.assertIn('if (self.bindingsInvalidated) [self ks999_rebindVisibleSwitches];', finish)
-        assert_absent(self, 'reloadData', PAGE)
+        self.assertIn('[self ks999_updateCatalogFromSnapshot]', finish)
+        refresh = body(PAGE, '- (void)ks999_updateCatalogFromSnapshot {')
+        self.assertIn('if (self.bindingsInvalidated) [self ks999_rebuildRows];', refresh)
+        for token in ('reloadData', 'setContentOffset:', '.contentOffset ='):
+            assert_absent(self, token, PAGE)
 
 
 class ExistingPageContracts(unittest.TestCase):
@@ -197,32 +224,123 @@ class ExistingPageContracts(unittest.TestCase):
         self.assertIn('KS999PublishTimeRow', MAIN)
         self.assertIn('KS999HomeChannelSettingsController.class', body(MAIN, '- (void)viewWillDisappear:'))
 
-    def test_standard_table_keeps_empty_state_and_independent_sort(self):
-        self.assertIn(': UITableViewController', HEADER)
-        self.assertIn('initWithStyle:UITableViewStyleInsetGrouped', PAGE)
-        self.assertIn('self.title = @"自定义隐藏";', PAGE)
+    def test_native_card_geometry_heading_and_navigation_appearance(self):
+        loaded = body(PAGE, '- (void)viewDidLoad {')
+        for token in ('self.edgesForExtendedLayout = UIRectEdgeAll;',
+                      'self.extendedLayoutIncludesOpaqueBars = YES;',
+                      'scroll.contentInsetAdjustmentBehavior = UIScrollViewContentInsetAdjustmentNever;',
+                      '[scroll.topAnchor constraintEqualToAnchor:safe.topAnchor]',
+                      '[scroll.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor]',
+                      '[scroll.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor]',
+                      '[scroll.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor]',
+                      '[group.leadingAnchor constraintEqualToAnchor:content.leadingAnchor constant:19]',
+                      '[group.trailingAnchor constraintEqualToAnchor:content.trailingAnchor constant:-19]',
+                      '[group.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-38]',
+                      '[group.topAnchor constraintEqualToAnchor:content.topAnchor constant:12]',
+                      '[group.bottomAnchor constraintEqualToAnchor:content.bottomAnchor constant:-12]',
+                      'KS999HomeChannelHeading(@"首页频道"), channels',
+                      'KS999HomeChannelHeading(@"排序按钮"), sort',
+                      '[sectionGap.heightAnchor constraintEqualToConstant:16].active = YES;',
+                      'initWithArrangedSubviews:@[channelSection, sectionGap, sortSection]'):
+            self.assertIn(token, loaded)
+        heading = body(PAGE, 'static UIView *KS999HomeChannelHeading(')
+        for token in ('ks999_makeSettingsGroupTitle(text)', 'wrapper.layoutMarginsRelativeArrangement = YES;',
+                      'wrapper.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(8, 16, 8, 16);'):
+            self.assertIn(token, heading)
+        appearance = body(PAGE, '- (void)ks999_applyPageAppearance')
+        for token in ('configureWithOpaqueBackground', 'self.navigationItem.standardAppearance = appearance;',
+                      'self.navigationItem.scrollEdgeAppearance = appearance;',
+                      'self.navigationItem.compactAppearance = appearance;',
+                      'setCompactScrollEdgeAppearance:'):
+            self.assertIn(token, appearance)
+        for forbidden in ('navigationBar.standardAppearance =', 'navigationBar.scrollEdgeAppearance =',
+                          'navigationBar.compactAppearance ='):
+            assert_absent(self, forbidden, PAGE)
+
+    def test_native_channel_endpoints_separators_and_independent_sort_card(self):
+        bind = body(PAGE, '- (KS999HomeChannelBinding *)ks999_makeBindingWithTitle:')
+        # A single channel is both endpoints. Sort is always its own card.
+        create = bind.index('ks999_makeNativeSettingCell(item, nil)')
+        for token in ('ks999_makeNativeSetting(title, key, YES)', 'item.currentValue = @(on);',
+                      'item.firstInCard = sort || index == 0;',
+                      'item.lastInCard = sort || index + 1 == self.catalog.count;',
+                      'item.cardShowsSeparator = !sort && index + 1 < self.catalog.count;'):
+            self.assertIn(token, bind[:create])
+        height = bind.index('[cell.heightAnchor constraintEqualToConstant:height].active = YES;')
+        for check in ('cell.baseSettingItem != item', '![cell.rightSwitch isKindOfClass:UISwitch.class]',
+                      '[cell.class cellHeightWithItem:item]', 'if (!isfinite(height) || height <= 0) return nil;'):
+            self.assertIn(check, bind[create:height])
+        for token in ('binding.toggle = cell.rightSwitch;', 'binding.item = item;',
+                      'binding.channelIndex = index;', 'binding.sortBinding = sort;'):
+            self.assertIn(token, bind)
+        build = body(PAGE, '- (void)ks999_buildNativeRows {')
+        for token in ('channelID:identifier index:index sort:NO', 'channelID:nil index:0 sort:YES',
+                      'binding.container = self.channelCard;', 'newSortBinding.container = self.sortCard;'):
+            self.assertIn(token, build)
+
+    def test_native_cards_keep_empty_state_and_independent_sort(self):
+        self.assertIn('KS999HomeChannelSettingsController : UIViewController', HEADER)
+        self.assertIn('self.title = @"首页频道";', PAGE)
         self.assertIn('ks999_homeChannelCatalog()', PAGE)
-        cell = body(PAGE, '- (UITableViewCell *)tableView:')
-        for token in ('entry[@"id"]', 'entry[@"title"]', '@"隐藏频道排序按钮"',
-                      '@"暂未读取到首页频道，点此重试"', 'return cell;',
-                      'ks999_isHomeChannelSortHidden()', 'ks999_isHomeChannelHidden(identifier)'):
-            self.assertIn(token, cell + body(PAGE, '- (void)ks999_bindCell:'))
-        empty = body(cell, 'if (indexPath.section == 0 && self.catalog.count == 0)')
-        self.assertNotIn('new]', empty)
-        self.assertIn('section == 0 ? MAX((NSInteger)self.catalog.count, 1) : 1', PAGE)
+        for stale in ('UITableViewController', 'UITableViewStyleInsetGrouped', 'UITableViewCell',
+                      'dequeueReusableCell', 'accessoryView', '[UISwitch new]', 'UIControlEventValueChanged',
+                      '.subviews', 'NSClassFromString(@"UISwitch")', 'MSHook', 'method_setImplementation'):
+            assert_absent(self, stale, HEADER + PAGE)
+        build = body(PAGE, '- (void)ks999_buildNativeRows {')
+        for token in ('[@"隐藏" stringByAppendingString:rawTitle]', '@"隐藏频道排序按钮"',
+                      'channelID:nil index:0 sort:YES', 'self.catalog.count == 0', 'ks999_makeEmptyRetryRow',
+                      '[self.channelCard addArrangedSubview:binding.cell]',
+                      '[self.sortCard addArrangedSubview:newSortBinding.cell]'):
+            self.assertIn(token, build)
+        empty = body(PAGE, '- (KS999HomeChannelRetryRow *)ks999_makeEmptyRetryRow')
+        for token in ('@"暂未读取到首页频道，点此重试"', 'item.settingItemType = 2;', 'UIAccessibilityTraitButton',
+                      'ks999_makeNativeSettingCell(item, nil)', 'cell.baseSettingItem != item',
+                      '[cell.class cellHeightWithItem:item]', '!isfinite(height) || height <= 0'):
+            self.assertIn(token, empty)
+        self.assertNotIn('rightSwitch', empty)
         for forbidden in ('NSUserDefaults', 'simplify_home_top_bar', 'setHomeTopBarSimplified',
                           '全选', '全藏', '只留当前', '@"商城"', '@"关注"', 'toggle.tag', 'sender.tag'):
             self.assertNotIn(forbidden, PAGE)
 
-    def test_fresh_switch_and_cell_reuse_retire_old_events(self):
-        clear = body(PAGE, '- (void)ks999_clearBinding {')
-        for token in ('removeTarget:nil', 'old.bindingOwner = nil;', 'old.bindingCell = nil;',
-                      'old.enabled = NO;', 'self.accessoryView = nil;', 'self.channelID = nil;'):
+    def test_native_abi_or_partial_row_failure_never_silently_drops_channels(self):
+        abi = body(MAIN, 'BOOL ks999_nativeSettingRowABI(void)')
+        self.assertIn('ks999_publishTimeNativeABI()', abi)
+        self.assertIn('ks999_publishTimeMethodABI(NSClassFromString(@"KSSettingItemCell"), @selector(delegate), NO, \'@\', "")', abi)
+        build = body(PAGE, '- (void)ks999_buildNativeRows {')
+        self.assertLess(build.index('if (!ks999_nativeSettingRowABI())'),
+                        build.index('NSMutableArray<KS999HomeChannelBinding *> *newBindings'))
+        self.assertIn('[self ks999_showNativeRowFailure]', build)
+        failure = body(PAGE, '- (void)ks999_showNativeRowFailure')
+        for token in ('[self ks999_invalidateBindings]', '[self ks999_removeRenderedRows]',
+                      'self.nativeRowsAvailable = NO', 'self.catalog.count', 'self.channelFailureLabel',
+                      'self.sortFailureLabel', '[self.channelCard addArrangedSubview:self.channelFailureLabel]',
+                      '[self.sortCard addArrangedSubview:self.sortFailureLabel]'):
+            self.assertIn(token, failure)
+        self.assertIn('@catch (__unused NSException *exception) { [self ks999_showNativeRowFailure]; }',
+                      body(PAGE, '- (void)ks999_rebuildRows'))
+        self.assertIn('newBindings.count != self.catalog.count || !newSortBinding', build)
+        self.assertIn('if (!complete || newBindings.count != self.catalog.count || !newSortBinding)', build)
+        prompt = body(PAGE, '- (void)ks999_updateRetryPrompt')
+        self.assertIn('if (!self.nativeRowsAvailable)', prompt)
+        self.assertIn('@"频道暂不可用，请返回后重试"', prompt)
+
+    def test_fresh_native_bindings_retire_old_events(self):
+        clear = body(PAGE, '- (void)ks999_removeRenderedRows {')
+        for token in ('[self.bindings removeAllObjects]', 'cell.delegate = nil;', 'binding.toggle.enabled = NO;',
+                      'removeGestureRecognizer:binding.retryGesture', 'binding.retryGesture.bindingOwner = nil;',
+                      'binding.retryGesture.binding = nil;', 'self.retryRow.activate = nil;',
+                      'self.sortBinding.cell.delegate = nil;', 'self.sortBinding.toggle.enabled = NO;',
+                      '[cell removeFromSuperview]', 'self.channelBindings = @[];'):
             self.assertIn(token, clear)
-        self.assertIn('[self ks999_clearBinding]', body(PAGE, '- (void)prepareForReuse'))
-        bind = body(PAGE, '- (void)ks999_bindCell:')
-        self.assertIn('KS999HomeChannelSwitch *toggle = [KS999HomeChannelSwitch new];', bind)
-        self.assertIn('bindingGeneration = self.bindingGeneration', bind)
+        build = body(PAGE, '- (void)ks999_buildNativeRows {')
+        self.assertLess(build.index('[self ks999_invalidateBindings]'), build.index('[self ks999_removeRenderedRows]'))
+        self.assertLess(build.index('[self ks999_removeRenderedRows]'), build.index('self.channelBindings = [newBindings copy]'))
+        for token in ('binding.generation = self.bindingGeneration;', 'newSortBinding.generation = self.bindingGeneration;',
+                      '[self.bindings setObject:binding forKey:binding.cell]', 'binding.cell.delegate = self;',
+                      '[self.bindings setObject:newSortBinding forKey:newSortBinding.cell]',
+                      'newSortBinding.cell.delegate = self;', 'self.bindingsInvalidated = NO;'):
+            self.assertIn(token, build)
+        self.assertIn('NSPointerFunctionsObjectPointerPersonality', body(PAGE, '- (void)viewDidLoad {'))
 
     def test_switch_writes_do_not_depend_on_data_source_identity(self):
         changed = body(PAGE, '- (void)ks999_switchChanged:')
@@ -231,22 +349,35 @@ class ExistingPageContracts(unittest.TestCase):
         self.assertEqual(changed.count('ks999_setHomeChannelHidden('), 1)
         self.assertEqual(changed.count('ks999_setHomeChannelSortHidden('), 1)
 
-    def test_sender_table_window_page_navigation_and_catalog_guards(self):
+    def test_native_delegate_binding_window_page_navigation_and_catalog_guards(self):
+        signature = '- (void)settingItemCell:(KSSettingItemCell *)cell didChangeSwitcher:(UISwitch *)sender'
+        self.assertIn(signature, MAIN)
+        delegate = body(PAGE, signature)
+        for guard in ('!NSThread.isMainThread', 'self.busy', 'self.refreshing', 'self.bindingsInvalidated',
+                      '!self.pageVisible', '![self ks999_isCurrentPage]', 'NSClassFromString(@"KSSettingItemCell")',
+                      '![sender isKindOfClass:UISwitch.class]', 'self.busy = YES;'):
+            self.assertLess(delegate.index(guard), delegate.index('[self ks999_switchChanged:cell sender:sender]'))
+        self.assertIn('@finally { self.busy = NO; }', delegate)
         changed = body(PAGE, '- (void)ks999_switchChanged:')
-        for guard in ('!NSThread.isMainThread', '![self ks999_isCurrentPage]', '!sender.enabled',
-                      'sender.bindingOwner != self', 'sender.bindingGeneration != self.bindingGeneration',
-                      'cell.accessoryView != sender', 'cell.bindingGeneration != self.bindingGeneration',
-                      'cell.sortBinding != sender.sortBinding', 'cell.window != self.viewIfLoaded.window',
-                      'sender.window != cell.window', 'table.window != cell.window', 'table.delegate != self',
-                      '![sender isDescendantOfView:cell]', '![cell isDescendantOfView:table]',
-                      '[table indexPathForCell:cell]', '[table cellForRowAtIndexPath:path] != cell'):
+        check = body(PAGE, '- (BOOL)ks999_binding:')
+        for guard in ('binding.toggle != sender', 'binding.owner != self', 'binding.generation != self.bindingGeneration',
+                      'binding.cell != cell', 'binding.cell.delegate != self', 'binding.cell.baseSettingItem != binding.item',
+                      'binding.cell.rightSwitch != sender', '!sender.enabled', 'cell.window != self.viewIfLoaded.window',
+                      'sender.window != cell.window', 'cell.superview != binding.container',
+                      '![cell isDescendantOfView:self.scrollView]', '![binding.container isDescendantOfView:self.scrollView]'):
+            self.assertLess(check.index(guard), check.index('if (binding.sortBinding)'))
+        for token in ('binding == self.sortBinding', 'binding.container == self.sortCard', '!binding.channelID',
+                      'binding.channelIndex >= self.channelBindings.count', 'self.channelBindings[binding.channelIndex] != binding',
+                      'binding.container != self.channelCard', '[entry[@"id"] isEqualToString:binding.channelID]',
+                      '[binding.item.settingKey isEqualToString:expectedKey]'):
+            self.assertIn(token, check)
+        for guard in ('[self.bindings objectForKey:cell]', '![self ks999_binding:binding matchesCell:cell sender:sender]'):
             self.assertLess(changed.index(guard), changed.index('ks999_setHomeChannelSortHidden(desired)'))
-        for guard in ('[cell.channelID isEqualToString:identifier]',
-                      'self.catalog[(NSUInteger)path.row][@"id"]', '![latest isEqualToArray:self.catalog]',
-                      '!ks999_homeChannelCatalogIsConfirmed()'):
-            self.assertIn(guard, changed)
+        for guard in ('!self.catalogConfirmed', '![latest isEqualToArray:self.catalog]', '!ks999_homeChannelCatalogIsConfirmed()'):
             self.assertLess(changed.index(guard), changed.index('ks999_setHomeChannelHidden(identifier, desired)'))
         current = body(PAGE, '- (BOOL)ks999_isCurrentPage')
+        self.assertIn('applicationState == UIApplicationStateActive', current)
+        self.assertIn('self.viewIfLoaded.window == navigation.viewIfLoaded.window', current)
         for token in ('navigation.topViewController == self', 'self.navigationController == navigation',
                       '!navigation.transitionCoordinator', '!self.transitionCoordinator',
                       '!navigation.presentedViewController', '!self.presentedViewController',
@@ -255,7 +386,7 @@ class ExistingPageContracts(unittest.TestCase):
 
     def test_error_readback_preference_observer_and_navigation_safety(self):
         changed = body(PAGE, '- (void)ks999_switchChanged:')
-        self.assertIn('BOOL saved = ks999_setHomeChannelHidden(identifier, desired);', changed)
+        self.assertIn('BOOL saved = ks999_isHomeChannelHidden(identifier) == desired || ks999_setHomeChannelHidden(identifier, desired);', changed)
         self.assertIn('[self ks999_syncVisibleSwitches]', changed)
         self.assertIn('if (!saved)', changed)
         self.assertIn('至少保留一个频道', changed)

@@ -125,18 +125,16 @@ class SourceContract(unittest.TestCase):
         self.assertIn('if (managed != nil) { if (boxConfig && pageConfig && boxConfig != pageConfig) '
                       'return @[]; return managed; }', owner)
         self.assertIn('if ((boxConfig && !a) || (pageConfig && !b) || (a && b && ![a isEqualToArray:b])) return @[];', owner)
-        self.assertIn('if (!candidate.count || (*result && ![*result isEqualToArray:candidate])) return NO;',
-                      body(DIRECTORY, 'HCVisit'))
-        self.assertIn('if (found) { RLose(found); RLose(s); return nil; }', body(RUNTIME, 'RFindConfig'))
-        catalog = body(RUNTIME, 'ks999_homeChannelRuntimeCatalog')
-        self.assertIn('if (!s) { if (!config) return nil; if ([RRetiredConfigs containsObject:config]) '
-                      'return @[]; for (KS999HCRState *other in RStates.objectEnumerator.allObjects) '
-                      'if (other.config == config) return @[]; return nil; }', catalog)
-        for token in ('(s.lost && !RSame(s.full, s.applied))',
-                      'if (other != s && other.config == config) return @[];', 'i < s.full.count',
-                      'RGet(s.full[i], @"barConfig")', 's.revision != revision'):
-            self.assertIn(token, catalog)
-        self.assertNotIn('s.applied[i]', catalog)
+        self.assertIn('if (boxConfig && pageConfig && boxConfig != pageConfig) return @[];', owner)
+        self.assertIn('return managed;', owner)
+        self.assertNotIn('managed.count', owner)
+        reader = body(DIRECTORY, 'ks999_readLiveHomeChannelCatalog')
+        for guard in ('ks999_homeChannelRoot()', 'ks999_boundHomeChannelBox(root)',
+                      'children.count > 32', 'candidatePage != 1', 'if (config) return @[];',
+                      'nodes[@(index)]', 'box.parentViewController != root',
+                      'ks999_homeChannelRuntimeCatalog(box, config)', 'HCEntries(config, nil)'):
+            self.assertIn(guard, reader)
+        self.assertNotIn('HCVisit', DIRECTORY)
 
     def test_initial_read_and_stable_callbacks_only_retry_unconfirmed(self):
         request = body(RUNTIME, 'ks999_requestHomeChannelCatalog')
@@ -144,13 +142,16 @@ class SourceContract(unittest.TestCase):
         self.assertIn('ks999_readLiveHomeChannelCatalog(); if (catalog.count) ks999_acceptHomeChannelCatalog(catalog);', request)
         self.assertNotIn('invalidate', request)
         self.assertIn('}]; ks999_refreshHomeChannels(); return YES;', body(RUNTIME, 'ks999_installHomeChannelHooks'))
-        for fn, boundary in [('ks999_refreshHomeChannels', 'RDiscover(YES);'),
-                             ('ks999_refreshHomeChannelsForController', 'RVisit('),
-                             ('RUpdate', 'RBind(box)'), ('RSetChildren', 'ROrigSet(')]:
+        refresh = body(RUNTIME, 'ks999_refreshHomeChannels')
+        self.assertIn('RCurrentBox', refresh)
+        self.assertIn('ks999_homeChannelRoot()', refresh)
+        self.assertIn('ks999_refreshHomeChannelsForController(root)', refresh)
+        self.assertNotIn('RDiscover', refresh)
+        for fn in ('ks999_refreshHomeChannelsForController', 'RUpdate', 'RSetChildren'):
             code = body(RUNTIME, fn)
-            self.assertEqual(code.count('ks999_requestHomeChannelCatalog('), 1, fn)
-            self.assertIn('if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();',
-                          code[code.rindex(boundary):], fn)
+            self.assertIn('ks999_requestHomeChannelCatalog()', code)
+            if fn != 'RSetChildren':
+                self.assertIn('if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();', code)
         self.assertIn('if (firstDisplay) [self ks999_requestCatalogIfNeeded];', body(UI, 'ks999_finishAppearance'))
         self.assertIn('!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();',
                       body(UI, 'ks999_requestCatalogIfNeeded'))
