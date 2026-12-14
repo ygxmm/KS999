@@ -135,7 +135,7 @@ static void HCSReturn(KS999HCSortState *s, NSUInteger revision) {
     // No post-set ownership claim: synchronous reentry may have changed revision.
 }
 
-static void HCSPass(KS999HCSortState *s, NSUInteger revision) {
+static void HCSPass(KS999HCSortState *s, NSUInteger revision, BOOL nativeTop) {
     BOOL enabled = ks999_isHomeChannelSortHidden(); // Always latest, never notification payload.
     if (!HCSCurrent(s, revision)) return;
     if (s.owned) {
@@ -151,10 +151,22 @@ static void HCSPass(KS999HCSortState *s, NSUInteger revision) {
     UIViewController *box = nil, *root = nil; id config = nil;
     if (!HCSOwner(top, &box, &root, &config)) return;
     UIView *edit = HCSGet(top, @"editBtn");
+    UIWindow *window = top.window;
     if (![edit isKindOfClass:UIView.class] || !edit.superview || !HCSUnder(edit, top) ||
-        !HCSEditRoleValid(top, edit) || HCSGet(root, @"selectedVC") != box ||
-        !top.window || box.viewIfLoaded.window != top.window ||
-        root.viewIfLoaded.window != top.window) return;
+        !HCSEditRoleValid(top, edit) || !window || box.viewIfLoaded.window != window ||
+        root.viewIfLoaded.window != window) return;
+    // Selection remains mandatory for ordinary sync/settle/tail work. Only a
+    // completed native top callback may prepare the SAME known home on attach.
+    // This permission is stack-local, never retained or passed to a tail turn.
+    BOOL selected = HCSGet(root, @"selectedVC") == box;
+    if (!selected) {
+        if (!nativeTop || ks999_homeChannelRoot() != root || ks999_boundHomeChannelBox(root) != box ||
+            window.hidden || window.alpha <= 0.01 || root.isBeingDismissed || box.isBeingDismissed ||
+            !ks999_canPresentAttachedHomeChannel(top)) return;
+        if (@available(iOS 13.0, *))
+            if (!window.windowScene ||
+                window.windowScene.activationState != UISceneActivationStateForegroundActive) return;
+    }
     BOOL baseline = edit.hidden;
     if (!HCSCurrent(s, revision) || baseline || !ks999_isHomeChannelSortHidden()) return;
     s.edit = edit; s.parent = edit.superview; s.box = box; s.root = root; s.config = config; s.baseline = baseline;
@@ -171,7 +183,7 @@ static void HCSPass(KS999HCSortState *s, NSUInteger revision) {
 static void HCSTail(KS999HCSortState *s) {
     if (!s.pending) return;
     s.pending = NO; s.depth++;
-    @try { HCSEnhance(s, ^{ HCSPass(s, s.revision); }); }
+    @try { HCSEnhance(s, ^{ HCSPass(s, s.revision, NO); }); }
     @finally { s.depth--; }
     // A last OFF delivered by the tail setter still gets one cleanup-only turn.
     if (s.pending && !ks999_isHomeChannelSortHidden() && s.owned) {
@@ -190,13 +202,13 @@ void ks999_syncHomeChannelSort(UIView *top) {
     NSUInteger revision = ++s.revision;
     if (s.depth) { s.pending = YES; return; }
     s.depth++;
-    @try { HCSEnhance(s, ^{ HCSPass(s, revision); }); }
+    @try { HCSEnhance(s, ^{ HCSPass(s, revision, NO); }); }
     @finally { s.depth--; }
     HCSTail(s);
 }
 // A complete outer native transaction, not an old enhancement revision, is the
 // authority to reacquire. Nested orig calls/restore callbacks have all returned.
-static void HCSCompleteNative(KS999HCSortState *s) {
+static void HCSCompleteNative(KS999HCSortState *s, BOOL nativeTop) {
     NSUInteger revision = ++s.revision;
     UIView *top = s.top;
     UIViewController *box = nil, *root = nil; id config = nil;
@@ -208,7 +220,7 @@ static void HCSCompleteNative(KS999HCSortState *s) {
     if (!valid) { HCSLose(s); return; }
     HCSCurrentTop = top;
     s.blocked = NO; s.pending = NO;
-    HCSPass(s, revision); // Re-read current baseline, selection and latest pref.
+    HCSPass(s, revision, nativeTop); // Re-read current baseline, selection and latest pref.
 }
 void ks999_homeChannelSortSelectionDidSettle(UIView *top) {
     if (!NSThread.isMainThread || !HCSInstalled || !HCSExact(top, @"KSCubeRFTopBarView")) return;
@@ -225,7 +237,7 @@ void ks999_homeChannelSortSelectionDidSettle(UIView *top) {
         HCSLose(s); return;
     }
     s.depth++;
-    @try { HCSEnhance(s, ^{ HCSCompleteNative(s); }); }
+    @try { HCSEnhance(s, ^{ HCSCompleteNative(s, NO); }); }
     @finally { s.depth--; }
     HCSTail(s);
 }
@@ -247,7 +259,7 @@ static void HCSWrap(id self, SEL cmd, HCSNative orig) {
         HCSEnhance(s, ^{ HCSReturn(s, revision); });
         if (s.owned) HCSLose(s);
         HCSCallNative(self, cmd, orig);
-        HCSEnhance(s, ^{ HCSCompleteNative(s); });
+        HCSEnhance(s, ^{ HCSCompleteNative(s, YES); });
     } @finally { s.depth--; }
     HCSTail(s);
     ks999_homeChannelTopDidChange(self);

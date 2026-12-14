@@ -10,6 +10,8 @@ FOUNDATION_EXPORT void ks999_refreshHomeChannelsForController(UIViewController *
 // These are events, never discovery requests. Only the exact owner may refresh.
 FOUNDATION_EXPORT void ks999_homeChannelRootLayout(UIViewController *root);
 FOUNDATION_EXPORT void ks999_homeChannelTopDidChange(UIView *top);
+// Presentation only. Never authorizes selection, filtering or catalog changes.
+FOUNDATION_EXPORT BOOL ks999_canPresentAttachedHomeChannel(UIView *top);
 FOUNDATION_EXPORT UIViewController * _Nullable ks999_homeChannelRoot(void);
 FOUNDATION_EXPORT UIViewController * _Nullable ks999_boundHomeChannelBox(UIViewController *root);
 // nil: no managed state; @[]: managed but no longer entitled. Never mutates.

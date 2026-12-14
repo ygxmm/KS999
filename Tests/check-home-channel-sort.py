@@ -86,7 +86,7 @@ class SourceContract(unittest.TestCase):
 
     def test_completed_outer_transaction_rebases(self):
         wrap = CODE[CODE.index('static void HCSWrap'):CODE.index('static void HCSEdit')]
-        self.assertIn('HCSCompleteNative(s);', wrap)
+        self.assertIn('HCSCompleteNative(s, YES);', wrap)
         self.assertNotIn('if (HCSCurrent(s, revision)) {', wrap)
         complete = CODE[CODE.index('static void HCSCompleteNative'):CODE.index('static void HCSWrap')]
         self.assertIn('++s.revision', complete)
@@ -109,7 +109,42 @@ class SourceContract(unittest.TestCase):
         self.assertNotIn('@"selectedVC"', owner)
         self.assertNotIn('.window', owner)
         self.assertIn('HCSGet(box, @"boxBarView") != top', owner)
-        self.assertIn('HCSGet(root, @"selectedVC") != box', apply)
+        self.assertIn('BOOL selected = HCSGet(root, @"selectedVC") == box;', apply)
+        self.assertIn('if (!selected) {', apply)
+
+    def test_native_return_requires_known_bound_active_home(self):
+        # RED on the old selected-only path, and on a global nativeTop bypass.
+        apply = CODE[CODE.index('static void HCSPass'):CODE.index('static void HCSTail')]
+        for guard in ('ks999_homeChannelRoot() != root',
+                      'ks999_boundHomeChannelBox(root) != box',
+                      'window.hidden || window.alpha <= 0.01',
+                      'root.isBeingDismissed || box.isBeingDismissed',
+                      '!window.windowScene',
+                      'window.windowScene.activationState != UISceneActivationStateForegroundActive',
+                      '!ks999_canPresentAttachedHomeChannel(top)'):
+            self.assertIn(guard, apply)
+        self.assertIn('BOOL selected = HCSGet(root, @"selectedVC") == box;', apply)
+        self.assertIn('if (!selected) {', apply)
+        self.assertIn('if (!nativeTop ||', apply)
+        self.assertIn('box.viewIfLoaded.window != window', apply)
+        self.assertIn('root.viewIfLoaded.window != window', apply)
+        self.assertLess(apply.index('if (!selected) {'), apply.index('edit.hidden = YES'))
+        self.assertIn('if (!HCSCurrent(s, revision) || baseline || !ks999_isHomeChannelSortHidden()) return;', apply)
+        self.assertIn('if (!HCSCurrent(s, revision) || !valid) return;', apply)
+
+    def test_native_return_authority_is_stack_local_after_successful_orig(self):
+        wrap = CODE[CODE.index('static void HCSWrap'):CODE.index('static void HCSEdit')]
+        outer = wrap[wrap.index('s.depth++;'):]
+        self.assertLess(outer.index('HCSCallNative(self, cmd, orig);'),
+                        outer.index('HCSCompleteNative(s, YES)'))
+        self.assertEqual(CODE.count('HCSCompleteNative(s, YES)'), 1)
+        self.assertEqual(CODE.count('HCSPass(s, revision, nativeTop)'), 1)
+        self.assertIn('HCSPass(s, s.revision, NO)', CODE)  # Tail never inherits permission.
+        self.assertIn('HCSPass(s, revision, NO)', CODE)  # Preference/ordinary sync.
+        settle = CODE[CODE.index('void ks999_homeChannelSortSelectionDidSettle'):CODE.index('static void HCSWrap')]
+        self.assertIn('HCSCompleteNative(s, NO)', settle)
+        self.assertNotRegex(CODE, r'@property[^;]*\bnativeTop\b')
+        self.assertNotIn('HCSStates.keyEnumerator', CODE)
 
     def test_selected_home_completion_is_the_only_blocked_reentry(self):
         self.assertIn('FOUNDATION_EXPORT void ks999_homeChannelSortSelectionDidSettle(UIView *top);', H)
@@ -117,7 +152,7 @@ class SourceContract(unittest.TestCase):
         for token in ('HCSOwner(top, &box, &root, &config)', 'HCSGet(root, @"selectedVC") != box',
                       'box.viewIfLoaded.window != top.window', 'root.viewIfLoaded.window != top.window',
                       'root.transitionCoordinator || box.transitionCoordinator',
-                      's.config != config', 'HCSCompleteNative(s)'):
+                      's.config != config', 'HCSCompleteNative(s, NO)'):
             self.assertIn(token, settle)
         self.assertNotIn('HCSStates.keyEnumerator', CODE)
         self.assertIn('ks999_homeChannelSortSelectionDidSettle(top)',
@@ -158,6 +193,13 @@ class Top:
         self.owner = True
         self.visible = True
         self.selected = True
+        self.attached_home = False  # Fixture for Runtime's exact, existing top lease.
+        self.known_root, self.bound_box = self.root, self.box
+        self.window = View()
+        self.root_window = self.box_window = self.window
+        self.window_hidden, self.window_alpha = False, 1.0
+        self.scene = 'active'
+        self.root_dismissed = self.box_dismissed = False
 
     def protected_right(self, edit):
         # Model the classifier's result using known fixture identities.
@@ -230,7 +272,7 @@ class FakeSort:
         self.owned = False  # Retire before setter callback.
         edit.set_hidden(self.baseline)
 
-    def step(self, rev):
+    def step(self, rev, native_top=False):
         if self.owned:
             if not self.lease() or not self.binding[0]().hidden:
                 self.lose()
@@ -240,7 +282,14 @@ class FakeSort:
         if not self.enabled or self.blocked:
             return
         t = self.top()
-        if not t or not t.owner or not t.selected or not t.visible or not t.edit.parent:
+        if not t or not t.owner or not t.visible or not t.edit.parent:
+            return
+        attached = (native_top and t.attached_home and t.known_root is t.root
+                    and t.bound_box is t.box and t.window is not None
+                    and t.root_window is t.window and t.box_window is t.window
+                    and not t.window_hidden and t.window_alpha > 0.01
+                    and t.scene == 'active' and not t.root_dismissed and not t.box_dismissed)
+        if not t.selected and not attached:
             return
         if t.protected_right(t.edit) is None or t.edit.hidden:
             return
@@ -280,14 +329,14 @@ class FakeSort:
             self.depth -= 1
         self.tail()
 
-    def complete_native(self):
+    def complete_native(self, native_top=False):
         self.revision += 1
         t = self.top()
         if not t or not t.owner or not t.edit.parent or t.protected_right(t.edit) is None:
             self.lose()
             return
         self.blocked = self.pending = False
-        self.step(self.revision)
+        self.step(self.revision, native_top=native_top)
 
     def selection_settled(self):
         t = self.top()
@@ -309,7 +358,7 @@ class FakeSort:
             if self.owned:
                 self.lose()
             self.call_native(action)
-            self.enhance(self.complete_native)
+            self.enhance(lambda: self.complete_native(native_top=True))
         finally:
             self.depth -= 1
         self.tail()
@@ -337,6 +386,106 @@ class IndependentFakeModel(unittest.TestCase):
         self.s.pref(False)
         self.assertFalse(self.t.edit.hidden)
         self.assertEqual(self.t.edit.writes, [True, False])
+
+    def test_bound_return_hides_before_selected_then_settles_once(self):
+        self.t.selected = False
+        self.t.attached_home = True
+        self.s.pref(True)
+        self.assertEqual(self.t.edit.writes, [])  # Preferences alone cannot pre-apply.
+        self.s.native()
+        self.assertTrue(self.t.edit.hidden)
+        self.t.selected = True
+        self.s.selection_settled()
+        self.assertEqual(self.t.edit.writes, [True])
+        self.s.pref(False)
+        self.assertEqual(self.t.edit.writes, [True, False])
+
+    def test_cancel_and_detach_restore_only_the_same_edit(self):
+        self.t.selected = False
+        self.t.attached_home = True
+        self.s.pref(True)
+        self.s.native()
+        self.t.visible = False
+        self.s.native()
+        self.assertFalse(self.s.owned)
+        self.assertEqual(self.t.edit.writes, [True, False])
+        self.t.visible = True
+        self.s.native()
+        self.assertTrue(self.t.edit.hidden)
+        first = self.t.edit
+        self.t.edit = View(self.t.parent)
+        self.s.pref(False)
+        self.assertEqual(first.writes, [True, False, True])
+        self.assertEqual(self.t.edit.writes, [])
+
+    def test_wrong_or_detached_owner_cannot_acquire_early(self):
+        self.t.selected = False
+        self.s.pref(True)
+        for bound, owner, visible in ((False, True, True), (True, False, True), (True, True, False)):
+            self.t.attached_home, self.t.owner, self.t.visible = bound, owner, visible
+            self.s.native()
+            self.assertEqual(self.t.edit.writes, [])
+
+    def test_early_return_rejects_each_unsafe_window_or_foreign_binding(self):
+        invalid = {'known_root': View(), 'bound_box': View(), 'window': None,
+                   'root_window': View(), 'box_window': View(), 'window_hidden': True,
+                   'window_alpha': 0.01, 'scene': 'inactive', 'root_dismissed': True,
+                   'box_dismissed': True}
+        for field, value in invalid.items():
+            with self.subTest(field=field):
+                t = Top()
+                s = FakeSort(t)
+                t.selected, t.attached_home = False, True
+                setattr(t, field, value)
+                s.pref(True)
+                s.native()
+                self.assertEqual(t.edit.writes, [])
+                self.assertFalse(s.owned)
+
+    def test_no_early_permission_in_refresh_tail_or_selection_settle(self):
+        self.t.selected, self.t.attached_home = False, True
+        self.s.pref(True)
+        self.s.refresh()
+        self.s.pending = True
+        self.s.tail()
+        self.s.selection_settled()
+        self.assertEqual(self.t.edit.writes, [])
+        self.s.native()
+        self.assertEqual(self.t.edit.writes, [True])
+        # No saved permission may survive the end of that native transaction.
+        self.s.pref(False)
+        self.s.pref(True)
+        self.s.pending = True
+        self.s.tail()
+        self.assertEqual(self.t.edit.writes, [True, False])
+
+    def test_early_native_orig_failure_never_runs_post_apply(self):
+        self.t.selected, self.t.attached_home = False, True
+        self.s.pref(True)
+        e = RuntimeError('native sentinel')
+        def fail():
+            raise e
+        with self.assertRaises(RuntimeError) as caught:
+            self.s.native(fail)
+        self.assertIs(caught.exception, e)
+        self.assertEqual(self.t.edit.writes, [])
+        self.assertFalse(self.s.owned)
+        self.assertEqual(self.s.depth, 0)
+        self.assertEqual(self.s.native_calls, 1)
+
+    def test_early_return_last_off_in_orig_and_in_setter_remains_off(self):
+        for boundary in ('orig', 'setter'):
+            with self.subTest(boundary=boundary):
+                t = Top()
+                s = FakeSort(t)
+                t.selected, t.attached_home = False, True
+                s.pref(True)
+                if boundary == 'setter':
+                    t.edit.callback = lambda value: s.pref(False) if value else None
+                s.native(lambda: s.pref(False) if boundary == 'orig' else None)
+                self.assertFalse(t.edit.hidden)
+                self.assertFalse(s.owned)
+                self.assertEqual(t.edit.writes, [] if boundary == 'orig' else [True, False])
 
     def test_default_off_zero_writes_and_native_once(self):
         self.s.refresh()

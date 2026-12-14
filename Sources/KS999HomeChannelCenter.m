@@ -172,6 +172,11 @@ static BOOL HCOwns(KS999HomeChannelCenterState *state, UIView *top) {
            CGAffineTransformEqualToTransform(scroll.transform, state.transform);
 }
 
+static void HCSetCenter(UIScrollView *scroll, CGPoint center) {
+    if (!scroll) return;
+    [UIView performWithoutAnimation:^{ scroll.center = center; }];
+}
+
 static void HCReturn(UIView *top, KS999HomeChannelCenterState *state) {
     if (!state) return;
     state.busy = YES;
@@ -179,7 +184,7 @@ static void HCReturn(UIView *top, KS999HomeChannelCenterState *state) {
     if (HCOwns(state, top)) {
         CGPoint center = scroll.center;
         center.x = state.originX;
-        scroll.center = center;
+        HCSetCenter(scroll, center);
     }
     [HCCenterStates() removeObjectForKey:top];
 }
@@ -233,7 +238,7 @@ void ks999_syncHomeChannelCenter(UIView *top, BOOL active) {
     if (fabs(parentShift) > 0.25) {
         CGPoint center = scroll.center;
         center.x += parentShift;
-        scroll.center = center;
+        HCSetCenter(scroll, center);
     }
     if (!owned && fabs(scroll.center.x - originX) <= 0.25) {
         [states removeObjectForKey:top];

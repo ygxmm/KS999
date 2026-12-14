@@ -448,14 +448,37 @@ static BOOL RIsDirectoryConfig(id config) {
     long long page = 0;
     return parent && RGet(config, @"parent") == parent && RNumber(config, @"cubePageId", &page) && page == 1;
 }
+// The root can still point at Featured while Home is already sliding onscreen.
+// Only the previously selected, still-bound Home may prepare its own views.
+BOOL ks999_canPresentAttachedHomeChannel(UIView *top) {
+    if (!NSThread.isMainThread || !RInstalled || !top || top != RCurrentTop) return NO;
+    UIViewController *root = ks999_homeChannelRoot(), *box = RCurrentBox;
+    UIWindow *window = RRootWindow;
+    if (!root || !box || !window || root.isBeingDismissed || box.isBeingDismissed || box.parentViewController != root ||
+        root.viewIfLoaded.window != window || box.viewIfLoaded.window != window || top.window != window ||
+        ks999_boundHomeChannelBox(root) != box) return NO;
+    CGRect topInRoot = [root.view convertRect:top.bounds fromView:top];
+    CGRect visibleTop = CGRectIntersection(topInRoot, root.view.bounds);
+    if (!RVisible(root.viewIfLoaded) || !RVisible(box.viewIfLoaded) || !RVisible(top) ||
+        CGRectIsNull(visibleTop) || visibleTop.size.width <= 0.5 || visibleTop.size.height <= 0.5) return NO;
+    if (@available(iOS 13.0, *)) {
+        if (!window.windowScene || window.windowScene.activationState != UISceneActivationStateForegroundActive) return NO;
+    }
+    KS999HCRState *s = [RStates objectForKey:box];
+    if (!s || s.top != top || s.root != root || s.box != box || !RBinding(s)) return NO;
+    return RRoot == root && RCurrentBox == box && RCurrentTop == top && RRootWindow == window &&
+        [RStates objectForKey:box] == s;
+}
 static void RSyncPresentation(KS999HCRState *s) {
     if (!s || s.top != RCurrentTop || s.root != RRoot || s.box != RCurrentBox ||
         s.processing || s.ownDepth || s.nativeDepth || s.updateDepth || RUpdateDepth) return;
     UIView *top = s.top;
     if (!top) return;
+    // Selection controls pager mutations, not the appearance of an attached home.
     BOOL active = !s.lost && !s.protectionFailed && s.applied.count && s.applied.count < s.full.count &&
-        RGet(s.root, @"selectedVC") == s.box && top.window && top.window == RRootWindow &&
-        RBinding(s) && RSame(RGet(s.config, @"childrenConfig"), s.applied);
+        top.window && top.window == RRootWindow &&
+        (RGet(s.root, @"selectedVC") == s.box ? RBinding(s) : ks999_canPresentAttachedHomeChannel(top)) &&
+        RSame(RGet(s.config, @"childrenConfig"), s.applied);
     ks999_syncHomeChannelCenter(top, active);
 }
 // One main-queue handoff for a top event or unsettled transition. It always
@@ -478,7 +501,7 @@ void ks999_homeChannelTopDidChange(UIView *top) {
             RGet(box, @"boxBarView") != top || top.superview != box.viewIfLoaded || !RRemember(box.parentViewController)) return;
         KS999HCRState *s = [RStates objectForKey:box];
         if (s && (s.processing || s.ownDepth || s.updateDepth || s.nativeDepth)) return;
-        if (s && RGet(box.parentViewController, @"selectedVC") == box) RSyncPresentation(s);
+        if (s && s.top == top) RSyncPresentation(s);
         RSchedule(box);
     } @catch (__unused NSException *e) { }
 }
@@ -493,7 +516,7 @@ void ks999_homeChannelRootLayout(UIViewController *root) {
         UIViewController *box = RGet(root, @"selectedVC");
         long long page = 0;
         if (!RExact(box, @"KSCubeBoxViewController") || !RNumber(box, @"cubePageId", &page) || page != 1) {
-            if (RWasHomeSelected && RCurrentTop) ks999_syncHomeChannelCenter(RCurrentTop, NO);
+            // Losing selection is not a detach; keep the title group in its own coordinates.
             RWasHomeSelected = NO;
             return;
         }
@@ -608,6 +631,9 @@ static void RUpdate(id box, SEL selector, id config) {
             if (RExact(box, @"KSCubeRootViewController")) {
                 if (RRemember(box)) {
                     ks999_invalidateHomeChannelCatalog();
+                    // A top event nested in this update deferred its geometry until now.
+                    if (RCurrentBox && RCurrentTop.window == RRootWindow)
+                        RSyncPresentation([RStates objectForKey:RCurrentBox]);
                     RSchedule(box);
                 }
                 return;
@@ -619,7 +645,10 @@ static void RUpdate(id box, SEL selector, id config) {
                 if (s.ownDepth || s.processing || s.nativeDepth) s.pending = YES;
                 else {
                     RRefreshState(s);
-                    if (s.top.window) RSchedule(box);
+                    if (s.top.window) {
+                        RSyncPresentation(s);
+                        RSchedule(box);
+                    }
                 }
             }
             if (!ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
@@ -678,10 +707,7 @@ void ks999_refreshHomeChannelsForController(UIViewController *controller) {
         UIViewController *box = RGet(root, @"selectedVC");
         long long page = 0;
         if (!RExact(box, @"KSCubeBoxViewController") || !RNumber(box, @"cubePageId", &page) || page != 1) {
-            if (fromRoot) {
-                if (RWasHomeSelected && RCurrentTop) ks999_syncHomeChannelCenter(RCurrentTop, NO);
-                RWasHomeSelected = NO;
-            }
+            if (fromRoot) RWasHomeSelected = NO;
             if (fromRoot && RInstalled && !ks999_homeChannelCatalogIsConfirmed()) ks999_requestHomeChannelCatalog();
             return;
         }

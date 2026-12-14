@@ -155,6 +155,26 @@ class GeometryModelTests(unittest.TestCase):
         self.assertEqual(top.left, [(11, 40)])
         self.assertEqual(top.right, [(294, 40), (342, 40)])
 
+    def test_return_frames_keep_same_local_anchor_until_selection(self):
+        top = Top()
+        anchors = top.left[:], top.right[:]
+        self.model.sync(top, True)
+        original = top.scroll.group(), top.scroll.x + top.scroll.line_x
+        self.assertAlmostEqual(sum(top.scroll.group()) / 2, top.width / 2)
+        writes = self.model.writes
+        # A verified, still-mounted home remains presentation-active while the
+        # root's selected page catches up; a cancelled swipe uses the same path.
+        for selected in (False, False, False, True):
+            attached_home = True
+            active = selected or (attached_home and top.visible)
+            self.assertTrue(active)
+            self.model.sync(top, active)
+            self.assertEqual((top.scroll.group(), top.scroll.x + top.scroll.line_x), original)
+            self.assertEqual((top.left, top.right), anchors)
+            self.assertEqual(self.model.writes, writes)
+        self.model.sync(top, False)  # Actual detach, unlike selection loss.
+        self.assertEqual(top.scroll.x, 51)
+
     def test_one_two_and_reordered_variable_width_items(self):
         fixtures = [([(0, 36)], 230), ([(0, 41), (41, 52)], 250),
                     ([(4, 31), (119, 28), (43, 67), (154, 49)], 301)]
