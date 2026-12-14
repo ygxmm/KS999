@@ -1,4 +1,6 @@
 #import <objc/runtime.h>
+#import <objc/message.h>
+#import "KS999FeaturedVideoPolicy.h"
 #import <string.h>
 #import <limits.h>
 #import "KS999Config.h"
@@ -15,12 +17,38 @@ static BOOL ks999_adAllowedAfterNative(id feed, BOOL nativeAllowed) {
     return ks999_featuredFeedAllowed(nativeAllowed, enabled, knownFeed, isAd);
 }
 
+// Only the Featured page's per-work gate uses this rule. The other gates and
+// shared list outputs have no reliable Featured identity.
+static BOOL ks999_featuredWorkExpired(id feed) {
+    const NSUInteger days = ks999_featuredVideoDays();
+    if (!days || !feed) return NO;
+    Class work = objc_lookUpClass("KSFeed");
+    Class live = objc_lookUpClass("KSLiveFeed");
+    if (!work || ![feed isKindOfClass:work] || (live && [feed isKindOfClass:live])) return NO;
+
+    // Same NSNumber getter observed for the native publication-time row. Check
+    // the actual receiver (including KVO subclasses) before typed dispatch.
+    SEL selector = NSSelectorFromString(@"timestamp");
+    Method method = class_getInstanceMethod(object_getClass(feed), selector);
+    const char *encoding = method ? method_getTypeEncoding(method) : NULL;
+    if (!encoding || strcmp(encoding, "@16@0:8") != 0) return NO;
+    @try {
+        id value = ((id (*)(id, SEL))objc_msgSend)(feed, selector);
+        if (![value isKindOfClass:NSNumber.class] ||
+            CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) return NO;
+        return ks999_featuredVideoExpired((uint32_t)days, [value doubleValue],
+                                          NSDate.date.timeIntervalSince1970);
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+
 %group KS999FeaturedAdEntry
 %hook KS999KwaiFeaturedModelFilter
 
 + (BOOL)featuredFilter:(id)feed {
     const BOOL nativeAllowed = %orig(feed);
-    return ks999_adAllowedAfterNative(feed, nativeAllowed);
+    return ks999_adAllowedAfterNative(feed, nativeAllowed) && !ks999_featuredWorkExpired(feed);
 }
 + (BOOL)thanosFilter:(id)feed {
     const BOOL nativeAllowed = %orig(feed);

@@ -24,8 +24,12 @@ def body(s, signature):
 
 class PageContracts(unittest.TestCase):
     def test_single_owner_no_modal_or_overlay(self):
-        for token in ('UIColorPicker', 'presentViewController:', 'publishTimeColorPicker', 'publishTimeColorRow', '[UIWindow new]'):
+        for token in ('UIColorPicker', 'publishTimeColorPicker', 'publishTimeColorRow', '[UIWindow new]'):
             self.assertNotIn(token, PAGE+MAIN)
+        # The publication-time page remains a pushed screen; the featured limit
+        # editor alone owns its value prompt and a separate save-failure alert.
+        self.assertNotIn('presentViewController:', PAGE)
+        self.assertEqual(MAIN.count('presentViewController:'), 2)
         self.assertEqual(MAIN.count('ks999_openPublishTimeSettings(self,'),1)
         open_page=body(PAGE,'BOOL ks999_openPublishTimeSettings(')
         for guard in ('!NSThread.isMainThread', 'navigation.topViewController != owner',

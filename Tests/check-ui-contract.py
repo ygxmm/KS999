@@ -249,7 +249,19 @@ class UIContracts(unittest.TestCase):
         opening = body(C, 'void ks999_openSettings(')
         about = body(C, '- (BOOL)ks999_openAboutSection:(KS999AboutSection)section {')
         page = (P/'Sources/KS999PublishTimeSettingsController.m').read_text()
-        for token in ('presentViewController:', 'UIColorPickerViewController', 'publishTimeColorPicker'):
+        editor_start = C.index('- (BOOL)ks999_openFeaturedVideoLimitEditor:',
+                               C.index('@implementation KS999SettingsController'))
+        editor_end = C.index('- (BOOL)ks999_isCurrentFeaturedVideoLimitRow:', editor_start)
+        limit_editor = C[editor_start:editor_end]
+        failure_start = C.index('- (void)ks999_showFeaturedVideoLimitSaveFailureForRow:', editor_start)
+        failure_end = C.index('- (BOOL)ks999_openAboutSection:', failure_start)
+        save_failure = C[failure_start:failure_end]
+        self.assertNotIn('presentViewController:', page + E)
+        self.assertEqual(C.count('presentViewController:'), 2)
+        self.assertEqual(limit_editor.count('presentViewController:'), 1)
+        self.assertEqual(save_failure.count('presentViewController:'), 1)
+        self.assertNotIn('presentViewController:', about)
+        for token in ('UIColorPickerViewController', 'publishTimeColorPicker'):
             self.assertNotIn(token, C + page + E)
         self.assertIn('[navigation pushViewController:page animated:YES];', opening)
         self.assertIn('[navigation pushViewController:page animated:YES];', about)

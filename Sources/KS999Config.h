@@ -20,6 +20,12 @@ FOUNDATION_EXPORT UIColor *ks999_publishTimeColorForHex(NSString *text);
 // Same persistence/notification path as the UIColor setter. Invalid input returns NO.
 FOUNDATION_EXPORT BOOL ks999_setPublishTimeColorHex(NSString *text);
 
+// Featured feed only. Zero disables the limit. Parsing does not write preferences.
+FOUNDATION_EXPORT NSString *const KS999FeaturedVideoDaysKey;
+FOUNDATION_EXPORT NSUInteger ks999_featuredVideoDays(void);
+FOUNDATION_EXPORT BOOL ks999_parseFeaturedVideoDays(NSString *text, NSUInteger *outDays);
+FOUNDATION_EXPORT BOOL ks999_setFeaturedVideoDays(NSUInteger days);
+
 FOUNDATION_EXPORT NSString *const KS999AdFloatHiddenKey;
 FOUNDATION_EXPORT NSNotificationName const KS999AdFloatPreferencesDidChangeNotification;
 FOUNDATION_EXPORT BOOL ks999_isAdFloatHiddenEnabled(void);
