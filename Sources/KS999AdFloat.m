@@ -16,12 +16,14 @@
 @end
 @implementation KS999AdFloatLease
 @end
-static NSMapTable<UIView *, KS999AdFloatLease *> *ks999_adLeases;
+// The service owns exactly one current operating component and one pan.
+static KS999AdFloatLease *ks999_adLease;
 static __weak id ks999_adService, ks999_adManager;
 static NSUInteger ks999_adDepth;
 static BOOL ks999_adPending, ks999_adInstalled;
 static id ks999_adObserver;
 static void (*ks999_adShowOriginal)(id, SEL);
+static void (*ks999_adUpdateOriginal)(id, SEL);
 static void (*ks999_adHideOriginal)(id, SEL);
 static void (*ks999_adSetOriginal)(id, SEL, id);
 
@@ -76,17 +78,14 @@ static BOOL ks999_adLeaseMatches(KS999AdFloatLease *lease) {
 }
 // Forget before any write; stale/foreign/reparented bindings never receive a replay.
 static void ks999_adRelease(id component, BOOL restore) {
-    if (restore && ks999_adLeases.count) {
-        // Existing leases prove prior initialization; cold-off never enters here.
-        ks999_adService = ks999_adSingleton(@"KSPendantViewService");
-        ks999_adManager = ks999_adSingleton(@"KSPendantScheduleManager");
-    }
-    for (UIView *pan in ks999_adLeases.keyEnumerator.allObjects) {
-        KS999AdFloatLease *lease = [ks999_adLeases objectForKey:pan];
-        if (component && lease.component != component) continue;
-        [ks999_adLeases removeObjectForKey:pan];
-        if (restore && ks999_adLeaseMatches(lease) && pan.hidden) pan.hidden = NO;
-    }
+    KS999AdFloatLease *lease = ks999_adLease;
+    if (!lease || (component && lease.component != component)) return;
+    ks999_adLease = nil;
+    if (!restore) return;
+    ks999_adService = ks999_adSingleton(@"KSPendantViewService");
+    ks999_adManager = ks999_adSingleton(@"KSPendantScheduleManager");
+    UIView *pan = lease.pan;
+    if (ks999_adLeaseMatches(lease) && pan.hidden) pan.hidden = NO;
 }
 // The sole hide commit. An already-hidden native view never gives us ownership.
 static void ks999_adCommit(id component) {
@@ -96,15 +95,12 @@ static void ks999_adCommit(id component) {
     UIView *parent = pan.superview, *child = ks999_adChild(component, pan);
     UIWindow *window = pan.window;
     if (!ks999_adBinding(component, pan, config, parent, window, child)) return;
-    KS999AdFloatLease *old = [ks999_adLeases objectForKey:pan];
-    if (old && !ks999_adLeaseMatches(old)) [ks999_adLeases removeObjectForKey:pan];
     if (pan.hidden) return; // Includes the same lease: no redundant hidden writes.
     KS999AdFloatLease *lease = [KS999AdFloatLease new];
     lease.component = component; lease.pan = pan; lease.config = config;
     lease.parent = parent; lease.window = window; lease.child = child;
     if (!ks999_adLeaseMatches(lease) || !ks999_isAdFloatHiddenEnabled()) return;
-    if (!ks999_adLeases) ks999_adLeases = [NSMapTable weakToStrongObjectsMapTable];
-    [ks999_adLeases setObject:lease forKey:pan];
+    ks999_adLease = lease;
     pan.hidden = YES;
 }
 static void ks999_adReconcile(id component) {
@@ -115,10 +111,7 @@ static void ks999_adReconcile(id component) {
         ks999_adManager = ks999_adSingleton(@"KSPendantScheduleManager");
         id current = ks999_adSlot(ks999_adService, "_operatingComponent", @"KSPendantOperatingComponent");
         // Evict stale ownership without touching its former physical resource.
-        for (UIView *pan in ks999_adLeases.keyEnumerator.allObjects) {
-            if (!ks999_adLeaseMatches([ks999_adLeases objectForKey:pan]))
-                [ks999_adLeases removeObjectForKey:pan];
-        }
+        if (ks999_adLease && !ks999_adLeaseMatches(ks999_adLease)) ks999_adLease = nil;
         if (!component || current == component) ks999_adCommit(current);
     } @catch (__unused NSException *exception) {
         // Optional feature failures never change native control flow.
@@ -140,11 +133,13 @@ void ks999_refreshAdFloat(void) {
         }
     } @finally { ks999_adDepth--; }
 }
-static void ks999_adShow(id self, SEL command) {
+// On first show the pan can be attached before either child exists. The native
+// update builds both children. Re-read the current binding only after it returns.
+static void ks999_adDisplay(id self, SEL command, void (*original)(id, SEL)) {
     BOOL main = NSThread.isMainThread;
     if (main) ks999_adDepth++;
     @try {
-        ks999_adShowOriginal(self, command);
+        original(self, command);
         if (main && ks999_adDepth == 1) ks999_adReconcile(self);
     } @finally {
         if (main) {
@@ -152,6 +147,12 @@ static void ks999_adShow(id self, SEL command) {
             if (!ks999_adDepth && ks999_adPending) ks999_refreshAdFloat();
         }
     }
+}
+static void ks999_adShow(id self, SEL command) {
+    ks999_adDisplay(self, command, ks999_adShowOriginal);
+}
+static void ks999_adUpdate(id self, SEL command) {
+    ks999_adDisplay(self, command, ks999_adUpdateOriginal);
 }
 static void ks999_adHide(id self, SEL command) {
     BOOL main = NSThread.isMainThread;
@@ -191,7 +192,9 @@ BOOL ks999_installAdFloatHooks(void) {
     Class cls = NSClassFromString(@"KSPendantOperatingComponent");
     SEL show = @selector(showPendant), hide = @selector(hiddenPendant);
     SEL setter = @selector(setPendantPanView:), shared = @selector(sharedInstance);
-    // All ABI gates precede the first installation: no partial ABI-compatible subset.
+    SEL update = sel_registerName("updatePendant");
+    BOOL supportsUpdate = cls && ks999_adABI(class_getInstanceMethod(cls, update), "v16@0:8");
+    // The original group remains available on versions without the new event.
     if (!cls || !ks999_adABI(class_getInstanceMethod(cls, show), "v16@0:8") ||
         !ks999_adABI(class_getInstanceMethod(cls, hide), "v16@0:8") ||
         !ks999_adABI(class_getInstanceMethod(cls, setter), "v24@0:8@16") ||
@@ -200,6 +203,8 @@ BOOL ks999_installAdFloatHooks(void) {
     MSHookMessageEx(cls, show, (IMP)ks999_adShow, (IMP *)&ks999_adShowOriginal);
     MSHookMessageEx(cls, hide, (IMP)ks999_adHide, (IMP *)&ks999_adHideOriginal);
     MSHookMessageEx(cls, setter, (IMP)ks999_adSet, (IMP *)&ks999_adSetOriginal);
+    if (supportsUpdate)
+        MSHookMessageEx(cls, update, (IMP)ks999_adUpdate, (IMP *)&ks999_adUpdateOriginal);
     ks999_adInstalled = YES;
     ks999_adObserver = [NSNotificationCenter.defaultCenter
         addObserverForName:KS999AdFloatPreferencesDidChangeNotification object:nil

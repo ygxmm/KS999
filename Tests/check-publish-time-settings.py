@@ -121,7 +121,9 @@ class ProductionSourceContracts(unittest.TestCase):
 
     def test_independent_page_replaces_picker_and_has_guarded_save(self):
         self.assertNotIn('UIColorPicker', S + PAGE)
-        self.assertNotIn('presentViewController:', S + PAGE)
+        # This page remains pushed; only the featured-limit editor has prompts.
+        self.assertNotIn('presentViewController:', PAGE)
+        self.assertEqual(S.count('presentViewController:'), 2)
         self.assertNotIn('[UIWindow new]', S + PAGE)
         self.assertIn('UIKeyboardTypeASCIICapable', PAGE)
         self.assertIn('@"#RRGGBB 或 #RRGGBBAA"', PAGE)

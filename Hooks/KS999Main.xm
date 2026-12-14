@@ -16,6 +16,8 @@
 #import "KS999HotEntry.h"
 #import "KS999PublishTime.h"
 #import "KS999AdFloat.h"
+#import "KS999HomeChannelRuntime.h"
+#import "KS999HomeChannelSort.h"
 
 static dispatch_source_t ks999_imageLoads;
 
@@ -167,6 +169,8 @@ static BOOL ks999_installHooks(void) {
     // or other feature installers on unsupported application versions.
     ks999_installPublishTimeHooks();
     ks999_installAdFloatHooks(); // Optional pendant capability, independent of existing modules.
+    ks999_installHomeChannelHooks(); // Optional list projection; never gates legacy modules.
+    ks999_installHomeChannelSortHooks(); // Independent edit-button preference.
     if (!ks999_nativeSettingsAvailable()) return NO;
     if (!installedSidebar) {
         Class content = objc_lookUpClass("KSProfileSideBarContentView");

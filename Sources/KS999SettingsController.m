@@ -1,6 +1,7 @@
 #import "KS999SettingsController.h"
 #import "KS999AboutController.h"
 #import "KS999PublishTimeSettingsController.h"
+#import "KS999HomeChannelSettingsController.h"
 #import "KS999NativeFactory.h"
 #import "KS999Config.h"
 #import "KS999BottomBar.h"
@@ -75,6 +76,20 @@ static BOOL ks999_publishTimeNativeABI(void) {
         ks999_publishTimeMethodABI(cell, @selector(cellHeightWithItem:), YES, @encode(double)[0], "@");
 }
 
+// The custom page also verifies the callback delegate during every write.
+BOOL ks999_nativeSettingRowABI(void) {
+    return ks999_publishTimeNativeABI() &&
+        ks999_publishTimeMethodABI(NSClassFromString(@"KSSettingItemCell"), @selector(delegate), NO, '@', "");
+}
+
+static NSString *ks999_featuredVideoLimitSummary(NSUInteger days) {
+    return days == 0 ? @"关闭" : [NSString stringWithFormat:@"近 %lu 天", (unsigned long)days];
+}
+
+static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
+    return [NSString stringWithFormat:@"精选视频时限（%@）", ks999_featuredVideoLimitSummary(days)];
+}
+
 // Same native navigation row as About; this control is the sole activation owner.
 @interface KS999PublishTimeRow : UIControl
 @property (nonatomic, strong) KSSettingItemCell *nativeCell;
@@ -82,6 +97,25 @@ static BOOL ks999_publishTimeNativeABI(void) {
 @property (nonatomic, copy) BOOL (^activate)(void);
 @end
 @implementation KS999PublishTimeRow
+- (void)setHighlighted:(BOOL)highlighted {
+    [super setHighlighted:highlighted];
+    [self.nativeCell setHighlighted:highlighted animated:NO];
+}
+- (void)ks999_handleTap {
+    [self accessibilityActivate];
+}
+- (BOOL)accessibilityActivate {
+    return NSThread.isMainThread && self.enabled && self.window && self.activate && self.activate();
+}
+@end
+
+// A separate activation owner: do not alter the existing time row.
+@interface KS999HomeChannelRow : UIControl
+@property (nonatomic, strong) KSSettingItemCell *nativeCell;
+@property (nonatomic, strong) KSSettingItem *item;
+@property (nonatomic, copy) BOOL (^activate)(void);
+@end
+@implementation KS999HomeChannelRow
 - (void)setHighlighted:(BOOL)highlighted {
     [super setHighlighted:highlighted];
     [self.nativeCell setHighlighted:highlighted animated:NO];
@@ -103,6 +137,11 @@ static BOOL ks999_publishTimeNativeABI(void) {
 @property (nonatomic, strong) KSSettingItemCell *commentInputHiddenCell;
 @property (nonatomic, strong) KSSettingItemCell *hotEntryHiddenCell;
 @property (nonatomic, strong) KS999PublishTimeRow *publishTimeRow;
+@property (nonatomic, strong) KS999HomeChannelRow *homeChannelRow;
+@property (nonatomic, strong) KS999HomeChannelRow *featuredVideoLimitRow;
+@property (nonatomic, weak) UIAlertController *featuredVideoLimitAlert;
+@property (nonatomic, weak) UIAlertAction *featuredVideoLimitSaveAction;
+@property (nonatomic, weak) UITextField *featuredVideoLimitTextField;
 @property (nonatomic, strong) KSSettingItemCell *adFloatCell;
 @property (nonatomic) CGFloat adFloatHeight;
 @property (nonatomic) CGFloat splashHeight;
@@ -116,6 +155,12 @@ static BOOL ks999_publishTimeNativeABI(void) {
 @property (nonatomic) BOOL navigationTaken;
 - (BOOL)ks999_openAboutSection:(KS999AboutSection)section;
 - (BOOL)ks999_openPublishTimePage:(KS999PublishTimeRow *)sender;
+- (BOOL)ks999_openHomeChannelPage:(KS999HomeChannelRow *)sender;
+- (BOOL)ks999_openFeaturedVideoLimitEditor:(KS999HomeChannelRow *)sender;
+- (BOOL)ks999_isCurrentFeaturedVideoLimitRow:(KS999HomeChannelRow *)sender;
+- (void)ks999_featuredVideoLimitInputChanged:(UITextField *)sender;
+- (void)ks999_refreshFeaturedVideoLimitRow:(KS999HomeChannelRow *)row;
+- (void)ks999_showFeaturedVideoLimitSaveFailureForRow:(KS999HomeChannelRow *)row afterAlert:(UIAlertController *)alert;
 @end
 
 @implementation KS999SettingsController
@@ -187,6 +232,22 @@ static BOOL ks999_publishTimeNativeABI(void) {
         [group addArrangedSubview:adSpacing];
         [group addArrangedSubview:adGroup];
     }
+    // Independent navigation card: no switch and no change to existing tails.
+    if (self.homeChannelRow) {
+        UIView *homeSpacing = [UIView new];
+        [homeSpacing.heightAnchor constraintEqualToConstant:16].active = YES;
+        self.homeChannelRow.translatesAutoresizingMaskIntoConstraints = NO;
+        [group addArrangedSubview:homeSpacing];
+        [group addArrangedSubview:self.homeChannelRow];
+    }
+    // Its own optional card sits after channel settings and before About.
+    if (self.featuredVideoLimitRow) {
+        UIView *featuredLimitSpacing = [UIView new];
+        [featuredLimitSpacing.heightAnchor constraintEqualToConstant:16].active = YES;
+        self.featuredVideoLimitRow.translatesAutoresizingMaskIntoConstraints = NO;
+        [group addArrangedSubview:featuredLimitSpacing];
+        [group addArrangedSubview:self.featuredVideoLimitRow];
+    }
     __weak typeof(self) weakSelf = self;
     UIStackView *about = ks999_makeAboutGroup(^BOOL(KS999AboutSection section) {
         return [weakSelf ks999_openAboutSection:section];
@@ -230,6 +291,128 @@ static BOOL ks999_publishTimeNativeABI(void) {
         sender.nativeCell.baseSettingItem != sender.item ||
         ![sender.item.settingKey isEqualToString:@"com.ygxmm.ks999.publish-time-settings"]) return NO;
     return ks999_openPublishTimeSettings(self, self.nativeBackground, self.previousNavigationHidden);
+}
+- (BOOL)ks999_openHomeChannelPage:(KS999HomeChannelRow *)sender {
+    if (!NSThread.isMainThread || sender != self.homeChannelRow || !sender.enabled ||
+        !sender.window || sender.window != self.viewIfLoaded.window ||
+        ![sender isDescendantOfView:self.scrollView] || !ks999_publishTimeNativeABI()) return NO;
+    @try {
+        if (sender.nativeCell.baseSettingItem != sender.item ||
+            ![sender.item.settingKey isEqualToString:@"com.ygxmm.ks999.home-channel-settings"]) return NO;
+        return ks999_openHomeChannelSettings(self, self.nativeBackground, self.previousNavigationHidden);
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+- (BOOL)ks999_openFeaturedVideoLimitEditor:(KS999HomeChannelRow *)sender {
+    UINavigationController *navigation = self.navigationController;
+    if (![self ks999_isCurrentFeaturedVideoLimitRow:sender] || navigation.transitionCoordinator ||
+        self.presentedViewController || self.isBeingDismissed || self.isMovingFromParentViewController) return NO;
+
+    NSUInteger currentDays = ks999_featuredVideoDays();
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"精选视频时限"
+        message:@"按视频发布时间限制精选内容。单位：天，输入 0 关闭；保存后精选生效。上限 2147483647 天。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakPage = self;
+    __weak KS999HomeChannelRow *weakRow = sender;
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *field) {
+        field.keyboardType = UIKeyboardTypeNumberPad;
+        field.text = [NSString stringWithFormat:@"%lu", (unsigned long)currentDays];
+        field.accessibilityLabel = @"精选视频时限，单位天";
+        field.accessibilityHint = @"输入纯整数天数，0 关闭。";
+    }];
+    UITextField *field = alert.textFields.firstObject;
+    if (!field) return NO;
+    [field addTarget:self action:@selector(ks999_featuredVideoLimitInputChanged:)
+        forControlEvents:UIControlEventEditingChanged];
+    UIAlertAction *cancel = [UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil];
+    __weak UIAlertController *weakAlert = alert;
+    __weak UITextField *weakField = field;
+    UIAlertAction *save = [UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault
+        handler:^(__unused UIAlertAction *action) {
+            KS999SettingsController *page = weakPage;
+            KS999HomeChannelRow *row = weakRow;
+            UITextField *input = weakField;
+            if (!page || !input || ![page ks999_isCurrentFeaturedVideoLimitRow:row]) return;
+            NSUInteger days = 0;
+            if (!ks999_parseFeaturedVideoDays(input.text ?: @"", &days)) {
+                [page ks999_featuredVideoLimitInputChanged:input];
+                return;
+            }
+            if (!ks999_setFeaturedVideoDays(days)) {
+                [page ks999_showFeaturedVideoLimitSaveFailureForRow:row afterAlert:weakAlert];
+                return;
+            }
+            [page ks999_refreshFeaturedVideoLimitRow:row];
+        }];
+    NSUInteger parsedDays = 0;
+    save.enabled = ks999_parseFeaturedVideoDays(field.text ?: @"", &parsedDays);
+    [alert addAction:cancel];
+    [alert addAction:save];
+    alert.preferredAction = save;
+    self.featuredVideoLimitAlert = alert;
+    self.featuredVideoLimitSaveAction = save;
+    self.featuredVideoLimitTextField = field;
+    [self presentViewController:alert animated:YES completion:nil];
+    return YES;
+}
+- (BOOL)ks999_isCurrentFeaturedVideoLimitRow:(KS999HomeChannelRow *)sender {
+    if (!NSThread.isMainThread || sender != self.featuredVideoLimitRow || !sender.enabled ||
+        !sender.window || sender.window != self.viewIfLoaded.window ||
+        ![sender isDescendantOfView:self.scrollView] || !sender.nativeCell || !sender.item ||
+        sender.nativeCell.baseSettingItem != sender.item ||
+        ![sender.item.settingKey isEqualToString:KS999FeaturedVideoDaysKey]) return NO;
+    UINavigationController *navigation = self.navigationController;
+    return navigation && navigation.topViewController == self && !self.isBeingDismissed &&
+        !self.isMovingFromParentViewController;
+}
+- (void)ks999_featuredVideoLimitInputChanged:(UITextField *)sender {
+    if (!NSThread.isMainThread || sender != self.featuredVideoLimitTextField ||
+        ![self ks999_isCurrentFeaturedVideoLimitRow:self.featuredVideoLimitRow] ||
+        self.presentedViewController != self.featuredVideoLimitAlert || !self.featuredVideoLimitSaveAction) return;
+    NSUInteger days = 0;
+    BOOL valid = ks999_parseFeaturedVideoDays(sender.text ?: @"", &days);
+    self.featuredVideoLimitSaveAction.enabled = valid;
+    self.featuredVideoLimitAlert.message = valid
+        ? @"按视频发布时间限制精选内容。单位：天，输入 0 关闭；保存后精选生效。上限 2147483647 天。"
+        : @"请输入不超过 2147483647 的纯整数天数；0 关闭。";
+}
+- (void)ks999_refreshFeaturedVideoLimitRow:(KS999HomeChannelRow *)row {
+    if (![self ks999_isCurrentFeaturedVideoLimitRow:row]) return;
+    NSUInteger days = ks999_featuredVideoDays();
+    row.item.title = ks999_featuredVideoLimitTitle(days);
+    row.item.currentValue = @(days);
+    [row.nativeCell updateUIWithItem:row.item];
+    row.accessibilityLabel = row.item.title;
+    row.accessibilityValue = ks999_featuredVideoLimitSummary(days);
+    row.accessibilityHint = @"按视频发布时间限制精选内容；0 关闭。保存后精选生效。";
+}
+- (void)ks999_showFeaturedVideoLimitSaveFailureForRow:(KS999HomeChannelRow *)row
+                                              afterAlert:(UIAlertController *)alert {
+    __weak typeof(self) weakPage = self;
+    __weak KS999HomeChannelRow *weakRow = row;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        KS999SettingsController *page = weakPage;
+        KS999HomeChannelRow *currentRow = weakRow;
+        if (!page || ![page ks999_isCurrentFeaturedVideoLimitRow:currentRow]) return;
+        void (^showFailure)(void) = ^{
+            KS999SettingsController *strongPage = weakPage;
+            KS999HomeChannelRow *strongRow = weakRow;
+            UINavigationController *navigation = strongPage.navigationController;
+            if (!strongPage || ![strongPage ks999_isCurrentFeaturedVideoLimitRow:strongRow] ||
+                strongPage.presentedViewController || navigation.transitionCoordinator) return;
+            UIAlertController *failure = [UIAlertController alertControllerWithTitle:@"保存失败"
+                message:@"精选视频时限未能保存，当前设置未更新。请稍后重试。"
+                preferredStyle:UIAlertControllerStyleAlert];
+            [failure addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+            [strongPage presentViewController:failure animated:YES completion:nil];
+        };
+        if (page.presentedViewController == alert) {
+            [page dismissViewControllerAnimated:NO completion:showFailure];
+        } else if (!page.presentedViewController) {
+            showFailure();
+        }
+    });
 }
 - (BOOL)ks999_openAboutSection:(KS999AboutSection)section {
     UINavigationController *navigation = self.navigationController;
@@ -275,7 +458,8 @@ static BOOL ks999_publishTimeNativeABI(void) {
     UINavigationController *navigation = self.managedNavigation;
     // 关于详情仍属于插件设置栈，暂不归还进入插件前的导航栏显隐状态。
     if (([navigation.topViewController isKindOfClass:KS999AboutController.class] ||
-         [navigation.topViewController isKindOfClass:KS999PublishTimeSettingsController.class]) &&
+         [navigation.topViewController isKindOfClass:KS999PublishTimeSettingsController.class] ||
+         [navigation.topViewController isKindOfClass:KS999HomeChannelSettingsController.class]) &&
         [navigation.viewControllers containsObject:self]) return;
     BOOL previousHidden = self.previousNavigationHidden;
     id<UIViewControllerTransitionCoordinator> transition = self.transitionCoordinator;
@@ -334,6 +518,105 @@ static BOOL ks999_publishTimeNativeABI(void) {
     }
 }
 @end
+
+static BOOL ks999_addOptionalHomeChannelSettings(KS999SettingsController *page) {
+    // Any private ABI/factory exception omits only this new navigation row.
+    if (!NSThread.isMainThread || !page || !ks999_publishTimeNativeABI()) return NO;
+    @try {
+        Class itemClass = NSClassFromString(@"KSSettingItem");
+        KSSettingItem *item = ks999_makeNativeSetting(@"首页频道", @"com.ygxmm.ks999.home-channel-settings", NO);
+        if (![item isKindOfClass:itemClass]) return NO;
+        item.settingItemType = 2;
+        item.image = ks999_systemIcon(@"line.3.horizontal.decrease");
+        item.indicatorImage = ks999_systemIcon(@"chevron.forward");
+        item.firstInCard = YES;
+        item.lastInCard = YES;
+        item.cardShowsSeparator = NO;
+        KSSettingItemCell *cell = ks999_makeNativeSettingCell(item, nil);
+        if (![cell isKindOfClass:NSClassFromString(@"KSSettingItemCell")] || cell.baseSettingItem != item) return NO;
+        CGFloat height = [cell.class cellHeightWithItem:item];
+        if (!isfinite(height) || height <= 0) return NO;
+        KS999HomeChannelRow *row = [KS999HomeChannelRow new];
+        row.nativeCell = cell;
+        row.item = item;
+        row.isAccessibilityElement = YES;
+        row.accessibilityLabel = item.title;
+        row.accessibilityTraits = UIAccessibilityTraitButton;
+        row.accessibilityIdentifier = @"com.ygxmm.ks999.home-channel-settings";
+        row.accessibilityHint = @"打开自定义隐藏，逐个设置频道与排序按钮。";
+        __weak KS999SettingsController *weakPage = page;
+        __weak KS999HomeChannelRow *weakRow = row;
+        row.activate = ^BOOL { return [weakPage ks999_openHomeChannelPage:weakRow]; };
+        [row addTarget:row action:@selector(ks999_handleTap) forControlEvents:UIControlEventTouchUpInside];
+        cell.userInteractionEnabled = NO;
+        cell.accessibilityElementsHidden = YES;
+        cell.translatesAutoresizingMaskIntoConstraints = NO;
+        [row addSubview:cell];
+        [NSLayoutConstraint activateConstraints:@[
+            [row.heightAnchor constraintEqualToConstant:height],
+            [cell.topAnchor constraintEqualToAnchor:row.topAnchor],
+            [cell.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
+            [cell.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+            [cell.trailingAnchor constraintEqualToAnchor:row.trailingAnchor]
+        ]];
+        page.homeChannelRow = row;
+        return YES;
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+
+static BOOL ks999_addOptionalFeaturedVideoLimitSettings(KS999SettingsController *page) {
+    // Reuse the existing UIControl navigation-row owner; failures omit only this card.
+    if (!NSThread.isMainThread || !page || !ks999_publishTimeNativeABI()) return NO;
+    @try {
+        Class itemClass = NSClassFromString(@"KSSettingItem");
+        NSUInteger days = ks999_featuredVideoDays();
+        KSSettingItem *item = ks999_makeNativeSetting(ks999_featuredVideoLimitTitle(days),
+                                                       KS999FeaturedVideoDaysKey, NO);
+        if (![item isKindOfClass:itemClass]) return NO;
+        item.currentValue = @(days);
+        item.settingItemType = 2;
+        item.image = ks999_systemIcon(@"clock");
+        item.indicatorImage = ks999_systemIcon(@"chevron.forward");
+        item.firstInCard = YES;
+        item.lastInCard = YES;
+        item.cardShowsSeparator = NO;
+        KSSettingItemCell *cell = ks999_makeNativeSettingCell(item, nil);
+        if (![cell isKindOfClass:NSClassFromString(@"KSSettingItemCell")] || cell.baseSettingItem != item) return NO;
+        CGFloat height = [cell.class cellHeightWithItem:item];
+        if (!isfinite(height) || height <= 0) return NO;
+
+        KS999HomeChannelRow *row = [KS999HomeChannelRow new];
+        row.nativeCell = cell;
+        row.item = item;
+        row.isAccessibilityElement = YES;
+        row.accessibilityLabel = item.title;
+        row.accessibilityValue = ks999_featuredVideoLimitSummary(days);
+        row.accessibilityTraits = UIAccessibilityTraitButton;
+        row.accessibilityIdentifier = KS999FeaturedVideoDaysKey;
+        row.accessibilityHint = @"按视频发布时间限制精选内容；0 关闭。保存后精选生效。";
+        __weak KS999SettingsController *weakPage = page;
+        __weak KS999HomeChannelRow *weakRow = row;
+        row.activate = ^BOOL { return [weakPage ks999_openFeaturedVideoLimitEditor:weakRow]; };
+        [row addTarget:row action:@selector(ks999_handleTap) forControlEvents:UIControlEventTouchUpInside];
+        cell.userInteractionEnabled = NO;
+        cell.accessibilityElementsHidden = YES;
+        cell.translatesAutoresizingMaskIntoConstraints = NO;
+        [row addSubview:cell];
+        [NSLayoutConstraint activateConstraints:@[
+            [row.heightAnchor constraintEqualToConstant:height],
+            [cell.topAnchor constraintEqualToAnchor:row.topAnchor],
+            [cell.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
+            [cell.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+            [cell.trailingAnchor constraintEqualToAnchor:row.trailingAnchor]
+        ]];
+        page.featuredVideoLimitRow = row;
+        return YES;
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
 
 static BOOL ks999_addOptionalAdFloatSettings(KS999SettingsController *page) {
     if (!NSThread.isMainThread || !ks999_publishTimeNativeABI()) return NO;
@@ -452,6 +735,8 @@ void ks999_openSettings(UIResponder *source) {
     hotEntryHiddenItem.firstInCard = NO;
     KS999SettingsController *page = [KS999SettingsController new];
     ks999_addOptionalAdFloatSettings(page); // A failed optional row cannot abort the old page.
+    ks999_addOptionalHomeChannelSettings(page); // Failure omits only the new navigation row.
+    ks999_addOptionalFeaturedVideoLimitSettings(page); // Failure omits only the new limit card.
     BOOL hasPublishTimeSettings = ks999_addOptionalPublishTimeSettings(page);
     hotEntryHiddenItem.lastInCard = !hasPublishTimeSettings;
     hotEntryHiddenItem.cardShowsSeparator = hasPublishTimeSettings;

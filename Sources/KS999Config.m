@@ -1,5 +1,6 @@
 #import "KS999Config.h"
 #include "KS999TimeColorCode.h"
+#include "KS999FeaturedVideoPolicy.h"
 #include <stdatomic.h>
 #import <math.h>
 
@@ -139,6 +140,51 @@ void ks999_setPublishTimeColor(UIColor *color) {
     NSString *hex = ks999_publishTimeHex(color);
     if (!hex) return; // Invalid UIColor must not erase the last valid preference or notify.
     ks999_setPublishTimeColorHex(hex);
+}
+
+NSString *const KS999FeaturedVideoDaysKey = @"com.ygxmm.ks999.featured_video_days";
+static atomic_uint ks999_featuredDaysCache;
+
+BOOL ks999_parseFeaturedVideoDays(NSString *text, NSUInteger *outDays) {
+    if (!outDays || ![text isKindOfClass:NSString.class]) return NO;
+    NSString *trimmed = [text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSData *data = [trimmed dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:NO];
+    uint32_t days;
+    if (!ks999_parseFeaturedDaysBytes(data.bytes, data.length, &days)) return NO;
+    *outDays = days;
+    return YES;
+}
+
+static BOOL ks999_readFeaturedDays(NSUserDefaults *defaults, uint32_t *days) {
+    id value = [defaults objectForKey:KS999FeaturedVideoDaysKey];
+    if (![value isKindOfClass:NSNumber.class] ||
+        CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) return NO;
+    double number = [value doubleValue];
+    if (!isfinite(number) || number < 0 || number > INT32_MAX || trunc(number) != number) return NO;
+    *days = (uint32_t)number;
+    return YES;
+}
+
+// Feed callbacks may run on background queues. Initialize once, then only read the snapshot.
+NSUInteger ks999_featuredVideoDays(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        uint32_t saved = 0;
+        ks999_readFeaturedDays(NSUserDefaults.standardUserDefaults, &saved);
+        atomic_store(&ks999_featuredDaysCache, saved);
+    });
+    return atomic_load(&ks999_featuredDaysCache);
+}
+
+BOOL ks999_setFeaturedVideoDays(NSUInteger days) {
+    if (!NSThread.isMainThread || days > INT32_MAX) return NO;
+    (void)ks999_featuredVideoDays(); // Finish a concurrent first read before publishing.
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setInteger:(NSInteger)days forKey:KS999FeaturedVideoDaysKey];
+    uint32_t saved;
+    if (!ks999_readFeaturedDays(defaults, &saved) || saved != days) return NO;
+    atomic_store(&ks999_featuredDaysCache, saved);
+    return YES;
 }
 
 NSString *const KS999AdFloatHiddenKey = @"com.ygxmm.ks999.hide_ad_float";
