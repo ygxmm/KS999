@@ -2,6 +2,33 @@
 #include <math.h>
 #include <stdbool.h>
 
+typedef struct { double width, height; } KS999ViewportSize;
+
+// 精选评论分页尺寸准入：仅判定当前两阶段几何，不执行或调度任何写回。
+static inline bool ks999_featuredCommentViewportFits(KS999ViewportSize nativeSize, KS999ViewportSize fullSize,
+                                                       double barHeight, KS999ViewportSize configured,
+                                                       KS999ViewportSize table, KS999ViewportSize host,
+                                                       KS999ViewportSize media, bool expanded,
+                                                       bool clipsTable, bool clipsHost) {
+    if (!isfinite(nativeSize.width) || !isfinite(nativeSize.height) || nativeSize.width <= 0 || nativeSize.height <= 0 ||
+        !isfinite(fullSize.width) || !isfinite(fullSize.height) || fullSize.width <= 0 || fullSize.height <= 0 ||
+        !isfinite(configured.width) || !isfinite(configured.height) || configured.width <= 0 || configured.height <= 0 ||
+        !isfinite(table.width) || !isfinite(table.height) || table.width <= 0 || table.height <= 0 ||
+        !isfinite(host.width) || !isfinite(host.height) || host.width <= 0 || host.height <= 0 ||
+        !isfinite(media.width) || !isfinite(media.height) || media.width <= 0 || media.height <= 0 ||
+        !isfinite(barHeight) || barHeight <= 2.0 ||
+        fullSize.width != nativeSize.width || configured.width != nativeSize.width ||
+        table.width != nativeSize.width || host.width != nativeSize.width || media.width != nativeSize.width ||
+        fabs((fullSize.height - nativeSize.height) - barHeight) > 1e-6) return false;
+
+    if (media.height != fullSize.height) return false;
+    if (expanded) {
+        return configured.height == fullSize.height && table.height == fullSize.height && host.height == fullSize.height;
+    }
+    return clipsTable && clipsHost && configured.height == nativeSize.height &&
+        table.height == nativeSize.height && host.height == nativeSize.height;
+}
+
 // 只处理贴着已实测底栏上沿的视口，并按当前窗口坐标计算。
 static inline double ks999_viewportExtension(double nativeEnd, double barTop, double barEnd) {
     if (!isfinite(nativeEnd) || !isfinite(barTop) || !isfinite(barEnd) || barEnd <= barTop ||

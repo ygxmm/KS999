@@ -4,6 +4,7 @@
 #import "KS999Config.h"
 #import "KS999LivePreview.h"
 #import "KS999FollowDetail.h"
+#import "KS999FeaturedCommentBackdrop.h"
 #import "KS999LivePreviewPolicy.h"
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
@@ -62,6 +63,18 @@ static CGFloat ks999_playerFullHeight;
 @implementation KS999AdControlAnchor
 @end
 
+// A close can borrow the already verified full height only until the native
+// bar returns. Weak identity keeps the permission tied to this physical card.
+@interface KS999FeaturedCommentViewportClose : NSObject
+@property (nonatomic, strong) KS999FeedViewport *record;
+@property (nonatomic, strong) KS999FeaturedCommentBinding *binding;
+@property (nonatomic) CGRect strip;
+@property (nonatomic, copy) BOOL (^current)(void);
+@property (nonatomic) BOOL attempted;
+@end
+@implementation KS999FeaturedCommentViewportClose
+@end
+
 @interface KS999ViewportState : NSObject
 @property (nonatomic, weak) KS999KwaiCubeBottomBar *bar;
 @property (nonatomic, weak) UIViewController *listOwner;
@@ -76,6 +89,7 @@ static CGFloat ks999_playerFullHeight;
 @property (nonatomic, copy) NSArray<KS999ViewportFrame *> *frames;
 @property (nonatomic, strong) KS999ViewportScroll *scroll;
 @property (nonatomic, strong) NSMapTable<KS999KwaiSlideBrowse *, KS999FeedViewport *> *feeds;
+@property (nonatomic, strong) KS999FeaturedCommentViewportClose *commentClose;
 @property (nonatomic) BOOL queued;
 @property (nonatomic) BOOL updating;
 @end
@@ -116,12 +130,15 @@ static BOOL ks999_visibleView(UIView *view, UIWindow *window) {
     return NO;
 }
 
-static CGRect ks999_activeStrip(KS999KwaiCubeBottomBar *bar) {
+// A hidden bar is eligible only through the same-item comment-close transaction.
+static CGRect ks999_bottomStrip(KS999KwaiCubeBottomBar *bar, BOOL allowHidden) {
     KS999KwaiCubeRoot *root = bar.rootVC;
     UIWindow *window = bar.window;
     UIView *view = root.viewIfLoaded;
     if (!window || !ks999_isClass(root, "KSCubeRootViewController") || root.boxBarView != bar ||
-        view.window != window || ![bar isDescendantOfView:view] || !ks999_visibleView(bar, window)) return CGRectNull;
+        view.window != window || ![bar isDescendantOfView:view] ||
+        (bar.hidden && allowHidden ? !ks999_visibleView(bar.superview, window) || bar.alpha <= .01
+                                  : !ks999_visibleView(bar, window))) return CGRectNull;
     UINavigationController *navigation = root.navigationController;
     if (navigation.topViewController && !ks999_containsController(navigation.topViewController, root)) return CGRectNull;
     for (UIViewController *vc = root; vc; vc = vc.parentViewController) {
@@ -133,6 +150,10 @@ static CGRect ks999_activeStrip(KS999KwaiCubeBottomBar *bar) {
         !ks999_near(CGRectGetMaxY(strip), CGRectGetMaxY(rootFrame)) ||
         !ks999_near(CGRectGetMaxY(strip), CGRectGetMaxY(window.bounds))) return CGRectNull;
     return strip;
+}
+
+static CGRect ks999_activeStrip(KS999KwaiCubeBottomBar *bar) {
+    return ks999_bottomStrip(bar, NO);
 }
 
 static BOOL ks999_matchesPage(UIViewController *vc, long long pageID, NSString *subID) {
@@ -452,6 +473,12 @@ UIEdgeInsets ks999_playerControlInsets(id context, UIEdgeInsets nativeInsets) {
     return nativeInsets;
 }
 
+typedef NS_ENUM(NSUInteger, KS999CommentViewportPhase) {
+    KS999CommentClipped, KS999CommentConfigured, KS999CommentExpanded
+};
+static BOOL ks999_commentCloseFits(KS999ViewportState *state, KS999FeaturedCommentViewportClose *close,
+                                   KS999CommentViewportPhase phase);
+
 static KS999FeedViewport *ks999_expandedFeedForHost(UIView *host) {
     if (!host.window || !CGAffineTransformIsIdentity(host.transform)) return nil;
     UIView *cell = host.superview;
@@ -467,8 +494,14 @@ static KS999FeedViewport *ks999_expandedFeedForHost(UIView *host) {
         !CGSizeEqualToSize(config.browseVCSize, record.appliedSize) ||
         !CGSizeEqualToSize(host.bounds.size, record.appliedSize) ||
         !CGSizeEqualToSize(table.bounds.size, record.appliedSize)) return nil;
+    KS999ViewportState *state = objc_getAssociatedObject(bar, &ks999_viewportKey);
+    KS999FeaturedCommentViewportClose *close = state.commentClose;
     const CGRect strip = ks999_activeStrip(bar);
-    if (CGRectIsNull(strip) || ks999_selectedViewport(bar.rootVC, bar.window, strip) != owner ||
+    if (CGRectIsNull(strip)) {
+        return close.record == record && close.binding.host == host && ks999_commentCloseFits(state, close, KS999CommentExpanded)
+            ? record : nil;
+    }
+    if (ks999_selectedViewport(bar.rootVC, bar.window, strip) != owner ||
         !ks999_near(record.appliedSize.height - record.nativeSize.height, CGRectGetHeight(strip))) return nil;
     return record;
 }
@@ -629,27 +662,38 @@ void ks999_updateAdPlayerControls(UIViewController *detail) {
     if (current != target) constraint.constant = target;
 }
 
-static void ks999_resizeFeed(KS999KwaiSlideBrowse *owner, UIScrollView *table, CGSize size) {
+static void ks999_refreshFeedControls(UIView *view, UIViewController *detail) {
+    if (ks999_isClass(view, "KSSlideEventInterceptView") &&
+        ks999_isClass(detail, "KSTabBarNewSlideFeedViewController") &&
+        [detail respondsToSelector:@selector(layoutManager)]) {
+        id manager = [detail layoutManager];
+        id context = [manager respondsToSelector:@selector(context)] ? [manager context] : nil;
+        if (ks999_playerViewport(manager, context) &&
+            [manager respondsToSelector:@selector(iterateToUpdateViewFrames)]) [manager iterateToUpdateViewFrames];
+        [view setNeedsLayout];
+    } else if (ks999_isClass(view, "KSUIEventInterceptView") &&
+               ks999_isClass(detail, "KSAdTabBarFeedViewController")) {
+        ks999_updateAdPlayerControls(detail);
+        [view setNeedsLayout];
+    }
+}
+
+static void ks999_resizeFeed(KS999KwaiSlideBrowse *owner, UIScrollView *table, CGSize size,
+                             KS999FeaturedCommentViewportClose *close) {
     [owner updateFrameForTransitionToSize:size];
+    if (close) {
+        KS999ViewportState *state = objc_getAssociatedObject(close.record.bar, &ks999_viewportKey);
+        if (close.current && close.current() &&
+            (CGSizeEqualToSize(size, close.record.nativeSize) ||
+             ks999_commentCloseFits(state, close, KS999CommentExpanded)))
+            ks999_refreshFeedControls(close.binding.host, close.binding.detail);
+        return;
+    }
     if (![table respondsToSelector:@selector(cellsOnTableView)]) return;
     for (UIView *cell in [table cellsOnTableView]) {
         if (!ks999_isClass(cell, "KSTBrowseTableViewCell") || cell.superview != table) continue;
-        for (UIView *view in cell.subviews) {
-            UIViewController *detail = (UIViewController *)view.nextResponder;
-            if (ks999_isClass(view, "KSSlideEventInterceptView") &&
-                ks999_isClass(detail, "KSTabBarNewSlideFeedViewController") &&
-                [detail respondsToSelector:@selector(layoutManager)]) {
-                id manager = [detail layoutManager];
-                id context = [manager respondsToSelector:@selector(context)] ? [manager context] : nil;
-                if (ks999_playerViewport(manager, context) &&
-                    [manager respondsToSelector:@selector(iterateToUpdateViewFrames)]) [manager iterateToUpdateViewFrames];
-                [view setNeedsLayout];
-            } else if (ks999_isClass(view, "KSUIEventInterceptView") &&
-                       ks999_isClass(detail, "KSAdTabBarFeedViewController")) {
-                ks999_updateAdPlayerControls(detail);
-                [view setNeedsLayout];
-            }
-        }
+        for (UIView *view in cell.subviews)
+            ks999_refreshFeedControls(view, (UIViewController *)view.nextResponder);
     }
 }
 
@@ -749,8 +793,83 @@ static void ks999_reconcileFeaturedMedia(KS999KwaiCubeBottomBar *bar) {
                                  OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+static KS999ViewportSize ks999_policySize(CGSize size) {
+    return (KS999ViewportSize){size.width, size.height};
+}
+
+// Identity is checked by the original comment binding, not a second object search.
+// Clipped -> Configured -> Expanded separates a setter receipt from native reflow.
+static BOOL ks999_commentCloseFits(KS999ViewportState *state, KS999FeaturedCommentViewportClose *close,
+                                   KS999CommentViewportPhase phase) {
+    KS999FeaturedCommentBinding *b = close.binding;
+    KS999FeedViewport *record = close.record;
+    if (!NSThread.isMainThread || !state || !b || !record || !close.current || !close.current() ||
+        !ks999_isBottomBarTransparentEnabled() || state.bar != b.bar || record.bar != b.bar ||
+        record.owner != b.selected || record.config != b.config || record.table != b.table ||
+        !b.selected || !b.config || !b.table || !b.host || !b.media || !b.window ||
+        objc_getAssociatedObject(b.table, &ks999_feedViewportKey) != record ||
+        b.selected.layoutConfig != b.config || b.selected.tableView != b.table ||
+        b.detail.updatingContentLayout || b.detail.isInZoomInCleanScreenMode ||
+        ks999_videoZooming(b.detail) || b.detail.isInCommentVideoZoomingMode ||
+        !ks999_legacyFeedReady(b.selected, b.table, b.config) ||
+        ![b.config respondsToSelector:@selector(bottomTabBarHeight)] ||
+        !CGAffineTransformIsIdentity(b.table.transform) || !CGAffineTransformIsIdentity(b.host.transform) ||
+        !CGAffineTransformIsIdentity(b.media.transform)) return NO;
+    const BOOL clipped = phase == KS999CommentClipped;
+    KS999FeedViewport *mapped = [state.feeds objectForKey:b.selected];
+    if (clipped ? !record.restoredConfig || mapped != nil : record.restoredConfig || mapped != record) return NO;
+    CGRect strip = ks999_bottomStrip(b.bar, YES);
+    if (CGRectIsNull(strip) || !CGRectEqualToRect(strip, close.strip) ||
+        b.root.selectedVC != b.selected || !ks999_fillsStrip(b.selected, b.window, strip)) return NO;
+    CGSize configured = b.config.browseVCSize;
+    if (phase == KS999CommentConfigured) {
+        if (!CGSizeEqualToSize(configured, record.appliedSize)) return NO;
+        // The actual setter is full; table/host still await the native reflow.
+        configured = record.nativeSize;
+    }
+    if (!ks999_featuredCommentViewportFits(ks999_policySize(record.nativeSize), ks999_policySize(record.appliedSize),
+        b.config.bottomTabBarHeight, ks999_policySize(configured), ks999_policySize(b.table.bounds.size),
+        ks999_policySize(b.host.bounds.size), ks999_policySize(b.media.bounds.size), phase == KS999CommentExpanded,
+        b.table.clipsToBounds, b.host.clipsToBounds)) return NO;
+    CGRect area = ks999_rectForView(b.table, b.window), host = ks999_rectForView(b.host, b.window);
+    const CGFloat end = phase == KS999CommentExpanded ? CGRectGetMaxY(strip) : CGRectGetMinY(strip);
+    return ks999_sameWidth(area, strip) && ks999_sameWidth(host, area) &&
+        ks999_near(CGRectGetMinY(host), CGRectGetMinY(area)) && ks999_near(CGRectGetMaxY(area), end) && close.current();
+}
+
+KS999FeaturedCommentViewportClose *ks999_captureFeaturedCommentViewport(
+    KS999FeaturedCommentBinding *binding, BOOL (^current)(void)) {
+    if (!NSThread.isMainThread || !binding || !current || !current()) return nil;
+    KS999ViewportState *state = objc_getAssociatedObject(binding.bar, &ks999_viewportKey);
+    CGRect strip = ks999_activeStrip(binding.bar);
+    if (!state || CGRectIsNull(strip)) return nil;
+    KS999FeaturedCommentViewportClose *close = [KS999FeaturedCommentViewportClose new];
+    close.binding = binding;
+    close.record = objc_getAssociatedObject(binding.table, &ks999_feedViewportKey);
+    close.strip = strip;
+    close.current = current;
+    // Open captures metadata only. It never changes native comment layout.
+    return ks999_commentCloseFits(state, close, KS999CommentExpanded) ? close : nil;
+}
+
+// All full-height commits use this writer, including the early native close.
+static BOOL ks999_expandFeed(KS999ViewportState *state, KS999FeedViewport *record,
+                             KS999FeaturedCommentViewportClose *close) {
+    if (close && !ks999_commentCloseFits(state, close, KS999CommentClipped)) return NO;
+    if (!state.feeds) state.feeds = [NSMapTable weakToStrongObjectsMapTable];
+    [state.feeds setObject:record forKey:record.owner];
+    record.restoredConfig = NO;
+    objc_setAssociatedObject(record.table, &ks999_feedViewportKey, record, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    record.config.browseVCSize = record.appliedSize;
+    if (close && !ks999_commentCloseFits(state, close, KS999CommentConfigured)) return NO;
+    ks999_resizeFeed(record.owner, record.table, record.appliedSize, close);
+    return !close || ks999_commentCloseFits(state, close, KS999CommentExpanded);
+}
+
 static void ks999_restoreFeed(KS999ViewportState *state, KS999KwaiSlideBrowse *owner) {
     KS999FeedViewport *record = [state.feeds objectForKey:owner];
+    KS999FeaturedCommentViewportClose *close = state.commentClose.record == record ? state.commentClose : nil;
+    if (close) state.commentClose = nil;
     KS999KwaiSlideLayout *config = record.config;
     UIScrollView *table = record.table;
     if (!record) return;
@@ -779,7 +898,8 @@ static void ks999_restoreFeed(KS999ViewportState *state, KS999KwaiSlideBrowse *o
     // 恢复后的首卡也可能晚挂载。仅在同一表/配置还有效时保留恢复尺寸。
     if (restoreFeaturedMedia) record.restoredConfig = YES;
     if (needsReflow) {
-        if (ks999_legacyFeedReady(owner, table, current)) ks999_resizeFeed(owner, table, target);
+        if (ks999_legacyFeedReady(owner, table, current) && (!close || (close.current && close.current())))
+            ks999_resizeFeed(owner, table, target, close);
         else [owner.viewIfLoaded setNeedsLayout];
     }
 }
@@ -800,10 +920,7 @@ static void ks999_applyFeed(KS999ViewportState *state, KS999KwaiSlideBrowse *own
     if (record && CGSizeEqualToSize(table.bounds.size, record.appliedSize) &&
         ks999_sameWidth(area, strip) && ks999_near(CGRectGetMaxY(area), CGRectGetMaxY(strip))) {
         if (record.restoredConfig && CGSizeEqualToSize(configured, record.nativeSize)) {
-            config.browseVCSize = record.appliedSize;
-            record.restoredConfig = NO;
-            objc_setAssociatedObject(table, &ks999_feedViewportKey, record, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            ks999_resizeFeed(owner, table, record.appliedSize);
+            ks999_expandFeed(state, record, nil);
         } else if (!CGSizeEqualToSize(configured, record.appliedSize)) {
             ks999_restoreFeed(state, owner);
         }
@@ -830,19 +947,44 @@ static void ks999_applyFeed(KS999ViewportState *state, KS999KwaiSlideBrowse *own
     record.table = table;
     record.nativeSize = nativeSize;
     record.appliedSize = fullSize;
-    [state.feeds setObject:record forKey:owner];
-    objc_setAssociatedObject(table, &ks999_feedViewportKey, record, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // 旧分页读取 browseVCSize，并由原生更新器重排、重载和定位当前视频。
-    config.browseVCSize = fullSize;
-    ks999_resizeFeed(owner, table, fullSize);
+    ks999_expandFeed(state, record, nil);
+}
+
+void ks999_finishFeaturedCommentViewportClose(KS999FeaturedCommentViewportClose *close) {
+    if (!NSThread.isMainThread || !close) return;
+    KS999ViewportState *state = objc_getAssociatedObject(close.record.bar, &ks999_viewportKey);
+    if (state.updating || close.attempted || !ks999_commentCloseFits(state, close, KS999CommentClipped)) return;
+    close.attempted = YES;
+    state.updating = YES;
+    state.commentClose = close;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    BOOL accepted = NO;
+    @try { accepted = ks999_expandFeed(state, close.record, close); }
+    @finally {
+        @try {
+            if (!accepted && state.commentClose == close) {
+                // Only the still-owned physical record is returned. A replacement
+                // binding is never reflowed by the old close callback.
+                if ([state.feeds objectForKey:close.record.owner] == close.record)
+                    ks999_restoreFeed(state, close.record.owner);
+                if (state.commentClose == close) state.commentClose = nil;
+            }
+        } @finally { state.updating = NO; [CATransaction commit]; }
+    }
 }
 
 static void ks999_updateViewport(KS999KwaiCubeBottomBar *bar, KS999ViewportState *state) {
     if (state.updating) return;
     state.updating = YES;
     @try {
-        const CGRect strip = ks999_isBottomBarTransparentEnabled() ? ks999_activeStrip(bar) : CGRectNull;
+        CGRect strip = ks999_isBottomBarTransparentEnabled() ? ks999_activeStrip(bar) : CGRectNull;
         UIViewController *owner = CGRectIsNull(strip) ? nil : ks999_selectedViewport(bar.rootVC, bar.window, strip);
+        KS999FeaturedCommentViewportClose *close = state.commentClose;
+        const BOOL holdingClose = CGRectIsNull(strip) && bar.hidden &&
+            ks999_commentCloseFits(state, close, KS999CommentExpanded);
+        if (holdingClose) { strip = close.strip; owner = close.binding.selected; }
         const BOOL mall = ks999_isClass(owner, "KSMerchantMallContainerViewController");
         const BOOL feed = ks999_isClass(owner, "KSGRTabBarBrowseViewController");
         if (!owner || state.listOwner != owner) {
@@ -854,6 +996,7 @@ static void ks999_updateViewport(KS999KwaiCubeBottomBar *bar, KS999ViewportState
         for (KS999KwaiSlideBrowse *previous in previousFeeds) {
             if (!feed || previous != owner) ks999_restoreFeed(state, previous);
         }
+        if (!holdingClose && state.commentClose == close) state.commentClose = nil;
         if (mall) ks999_applyMall(state, owner, bar.window, strip);
         else if (feed) ks999_applyFeed(state, (KS999KwaiSlideBrowse *)owner, bar.window, strip);
         else if (owner) ks999_applyList(state, owner, bar.window, strip);

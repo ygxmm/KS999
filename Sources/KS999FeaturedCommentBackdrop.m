@@ -1,4 +1,5 @@
 #import "KS999FeaturedCommentBackdrop.h"
+#import "KS999Viewports.h"
 #import "KS999FollowDetail.h"
 #import "KS999Config.h"
 #import <QuartzCore/QuartzCore.h>
@@ -19,30 +20,13 @@ static char ks999_featuredTransactionKey;
 @property (nonatomic) NSUInteger depth;
 @property (nonatomic) NSUInteger generation;
 @property (nonatomic) BOOL target;
+// Separate from color ownership. A repeated false must not cancel a valid close.
+@property (nonatomic) NSUInteger openSequence;
+@property (nonatomic, strong) KS999FeaturedCommentViewportClose *viewport;
 @end
 @implementation KS999FeaturedCommentTransaction
 @end
 
-@interface KS999FeaturedCommentBinding : NSObject
-@property (nonatomic, weak) KS999KwaiFollowDetail *detail;
-@property (nonatomic, weak) KS999KwaiSlideBrowse *selected;
-@property (nonatomic, weak) KS999KwaiCubeRoot *root;
-@property (nonatomic, weak) KS999KwaiCubeBottomBar *bar;
-@property (nonatomic, weak) UIView *barParent;
-@property (nonatomic, weak) UIView *rootView;
-@property (nonatomic, weak) UIView *page;
-@property (nonatomic, weak) UIView *parent;
-@property (nonatomic, weak) UIView *host;
-@property (nonatomic, weak) UIView *hostParent;
-@property (nonatomic, weak) UIView *media;
-@property (nonatomic, weak) UIScrollView *table;
-@property (nonatomic, weak) KS999KwaiFeaturedCell *cell;
-@property (nonatomic, weak) KS999KwaiPhotoComponent *photo;
-@property (nonatomic, weak) KS999KwaiSlideLayout *config;
-@property (nonatomic, weak) id model;
-@property (nonatomic, weak) id feed;
-@property (nonatomic, weak) UIWindow *window;
-@end
 @implementation KS999FeaturedCommentBinding
 @end
 
@@ -150,8 +134,10 @@ static BOOL ks999_backdropHas(id value, NSArray<NSString *> *names) {
     }
     return YES;
 }
-static KS999FeaturedCommentBinding *ks999_backdropBinding(UIViewController *controller) {
-    if (!ks999_isBottomBarTransparentEnabled() ||
+// Enhancement requires the option. Returning our still-owned dimensions only
+// requires the same physical/logical resource, even after the option is off.
+static KS999FeaturedCommentBinding *ks999_backdropBinding(UIViewController *controller, BOOL requireEnabled) {
+    if ((requireEnabled && !ks999_isBottomBarTransparentEnabled()) ||
         !ks999_backdropClass(controller, "KSTabBarNewSlideFeedViewController")) return nil;
     KS999KwaiFollowDetail *detail = (id)controller;
     if (!ks999_backdropHas(detail, @[@"photoComponent", @"layoutConfig", @"viewModel",
@@ -297,7 +283,7 @@ static void ks999_backdropFinishTransition(UIViewController *controller, KS999Fe
     if (!transaction.depth) {
         // Only this receiver's outermost native return is settled. An inner
         // close may have committed before outer native code finally opens.
-        KS999FeaturedCommentBinding *settled = ks999_backdropBinding(controller);
+        KS999FeaturedCommentBinding *settled = ks999_backdropBinding(controller, YES);
         KS999FeaturedCommentBackdrop *s = settled ? objc_getAssociatedObject(settled.page, &ks999_featuredBackdropKey) : nil;
         if (ks999_backdropSameBinding(entryBinding, settled) &&
             ks999_backdropSameBinding(s.binding, settled) && [settled.detail isVideoZoomingModeUsed]) {
@@ -333,11 +319,12 @@ void ks999_runFeaturedCommentTransition(UIViewController *controller, BOOL zoomi
     transaction.target = zooming;
     ks999_featuredTransitionDepth++;
     KS999FeaturedCommentBinding *entryBinding = nil;
+    BOOL nativeCompleted = NO;
     @try {
         // Same receiver + same requested value is idempotent even before native
         // true is observable. Other receivers keep independent transactions.
         if (duplicate) { if (nativeUpdate) nativeUpdate(); return; }
-        KS999FeaturedCommentBinding *before = ks999_backdropBinding(controller);
+        KS999FeaturedCommentBinding *before = ks999_backdropBinding(controller, YES);
         entryBinding = before;
         KS999FeaturedCommentBackdrop *s = before ? objc_getAssociatedObject(before.page, &ks999_featuredBackdropKey) : nil;
         // Freeze entry identity/association and emptiness BEFORE any retirement.
@@ -356,6 +343,23 @@ void ks999_runFeaturedCommentTransition(UIViewController *controller, BOOL zoomi
             s = objc_getAssociatedObject(before.page, &ks999_featuredBackdropKey);
         }
         BOOL wasZooming = before && [before.detail isVideoZoomingModeUsed];
+        if (zooming) {
+            // A real new open invalidates the previous close, even if native
+            // later refuses it. Duplicates were handled above, before this point.
+            const NSUInteger sequence = ++transaction.openSequence;
+            transaction.viewport = nil;
+            if (before && !wasZooming && !before.detail.isInCommentVideoZoomingMode &&
+                ks999_backdropHas(before.detail, @[@"updatingContentLayout"]) && !before.detail.updatingContentLayout) {
+                __weak KS999FeaturedCommentTransaction *weakTransaction = transaction;
+                __weak UIViewController *weakController = controller;
+                transaction.viewport = ks999_captureFeaturedCommentViewport(before, ^BOOL{
+                    KS999FeaturedCommentTransaction *current = weakTransaction;
+                    UIViewController *receiver = weakController;
+                    return current && receiver && current.openSequence == sequence &&
+                        ks999_backdropSameBinding(before, ks999_backdropBinding(receiver, NO));
+                });
+            }
+        }
         BOOL captured = NO;
         if (zooming && before) {
             // Always restore our page lease before native open; never change the
@@ -392,8 +396,13 @@ void ks999_runFeaturedCommentTransition(UIViewController *controller, BOOL zoomi
             }
         }
         if (nativeUpdate) nativeUpdate();
-        KS999FeaturedCommentBinding *after = ks999_backdropBinding(controller);
-        if (!s) return; // false without pre-open capture never writes.
+        nativeCompleted = YES;
+        KS999FeaturedCommentBinding *after = ks999_backdropBinding(controller, YES);
+        if (zooming && generation == transaction.generation && ![after.detail isVideoZoomingModeUsed]) {
+            transaction.openSequence++;
+            transaction.viewport = nil;
+        }
+        if (!s) return; // A missing color capture does not disable viewport cleanup.
         if (generation != transaction.generation) {
             // Opposite-value reentry supersedes this callback, not another
             // receiver or an idempotent duplicate. Never retire a newer record.
@@ -421,7 +430,17 @@ void ks999_runFeaturedCommentTransition(UIViewController *controller, BOOL zoomi
     } @finally {
         transaction.depth--;
         transaction.target = previousTarget;
-        ks999_backdropFinishTransition(controller, transaction, entryBinding);
+        @try { ks999_backdropFinishTransition(controller, transaction, entryBinding); }
+        @finally {
+            // Only the settled outer native return may repair the viewport.
+            // Repeated false does not invalidate it; a new true changes sequence.
+            if (!transaction.depth) {
+                if (!nativeCompleted) {
+                    transaction.openSequence++;
+                    transaction.viewport = nil;
+                } else ks999_finishFeaturedCommentViewportClose(transaction.viewport);
+            }
+        }
     }
 }
 
@@ -430,7 +449,7 @@ void ks999_refreshFeaturedCommentBackdrops(void) {
     if (ks999_featuredTransitionDepth) { ks999_featuredCleanupPending = YES; return; }
     for (UIView *page in ks999_featuredBackdropPages.allObjects) {
         KS999FeaturedCommentBackdrop *s = objc_getAssociatedObject(page, &ks999_featuredBackdropKey);
-        KS999FeaturedCommentBinding *current = ks999_backdropBinding(s.binding.detail);
+        KS999FeaturedCommentBinding *current = ks999_backdropBinding(s.binding.detail, YES);
         // Final actual selected/nav/window/binding ownership decides exit, not
         // a transient browse viewDidDisappear notification during comments.
         if (!ks999_backdropSameBinding(s.binding, current)) { ks999_backdropRetire(s); continue; }

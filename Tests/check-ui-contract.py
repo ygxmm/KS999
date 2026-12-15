@@ -407,8 +407,11 @@ class UIContracts(unittest.TestCase):
                          'ks999_playerLayoutContext = previousContext;',
                          'context == ks999_playerLayoutContext', 'owner.tableView != table',
                          'ks999_playerBottomInset(nativeInsets.bottom,',
-                         'ks999_resizeFeed(owner, table, fullSize);'):
+                         'ks999_expandFeed(state, record, nil);',
+                         'ks999_resizeFeed(record.owner, record.table, record.appliedSize, close);'):
             self.assertIn(contract, code)
+        self.assertEqual(code.count('[owner updateFrameForTransitionToSize:size];'), 1)
+        self.assertEqual(code.count('record.config.browseVCSize = record.appliedSize;'), 1)
         self.assertNotIn('setSuperInsets:', code)
         self.assertNotIn('setSlideVCSize:', code)
 
