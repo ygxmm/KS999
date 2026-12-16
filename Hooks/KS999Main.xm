@@ -18,6 +18,7 @@
 #import "KS999AdFloat.h"
 #import "KS999HomeChannelRuntime.h"
 #import "KS999HomeChannelSort.h"
+#import "KS999StartupMute.h"
 
 static dispatch_source_t ks999_imageLoads;
 
@@ -171,6 +172,7 @@ static BOOL ks999_installHooks(void) {
     ks999_installAdFloatHooks(); // Optional pendant capability, independent of existing modules.
     ks999_installHomeChannelHooks(); // Optional list projection; never gates legacy modules.
     ks999_installHomeChannelSortHooks(); // Independent edit-button preference.
+    ks999_installStartupMuteHooks(); // Optional startup-only capability.
     if (!ks999_nativeSettingsAvailable()) return NO;
     if (!installedSidebar) {
         Class content = objc_lookUpClass("KSProfileSideBarContentView");
@@ -207,6 +209,8 @@ static void ks999_imageAdded(const struct mach_header *header, intptr_t slide) {
     @autoreleasepool {
         NSBundle *bundle = NSBundle.mainBundle;
         if (![bundle.bundleIdentifier isEqualToString:@"com.jiangjia.gif"]) return;
+        ks999_prepareStartupMute();
+        ks999_installStartupMuteHooks();
         ks999_installSplashHooks();
         ks999_installBottomBarHooks();
         ks999_installViewportHooks();

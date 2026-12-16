@@ -143,7 +143,10 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
 @property (nonatomic, weak) UIAlertAction *featuredVideoLimitSaveAction;
 @property (nonatomic, weak) UITextField *featuredVideoLimitTextField;
 @property (nonatomic, strong) KSSettingItemCell *adFloatCell;
+@property (nonatomic, strong) KSSettingItemCell *startupMuteCell;
+@property (nonatomic, strong) KSSettingItem *startupMuteItem;
 @property (nonatomic) CGFloat adFloatHeight;
+@property (nonatomic) CGFloat startupMuteHeight;
 @property (nonatomic) CGFloat splashHeight;
 @property (nonatomic) CGFloat bottomBarHeight;
 @property (nonatomic) CGFloat featuredAdFilterHeight;
@@ -231,6 +234,22 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         adGroup.axis = UILayoutConstraintAxisVertical;
         [group addArrangedSubview:adSpacing];
         [group addArrangedSubview:adGroup];
+    }
+    // Keep startup mute in its own native card; the legacy card and its styles stay unchanged.
+    if (self.startupMuteCell && isfinite(self.startupMuteHeight) && self.startupMuteHeight > 0) {
+        UIView *startupMuteSpacing = [UIView new];
+        [startupMuteSpacing.heightAnchor constraintEqualToConstant:16].active = YES;
+        UILabel *startupMuteTitle = ks999_makeSettingsGroupTitle(@"启动静音");
+        UIStackView *startupMuteHeading = [[UIStackView alloc] initWithArrangedSubviews:@[startupMuteTitle]];
+        startupMuteHeading.layoutMarginsRelativeArrangement = YES;
+        startupMuteHeading.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(8, 16, 8, 16);
+        self.startupMuteCell.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.startupMuteCell.heightAnchor constraintEqualToConstant:self.startupMuteHeight].active = YES;
+        UIStackView *startupMuteGroup = [[UIStackView alloc]
+            initWithArrangedSubviews:@[startupMuteHeading, self.startupMuteCell]];
+        startupMuteGroup.axis = UILayoutConstraintAxisVertical;
+        [group addArrangedSubview:startupMuteSpacing];
+        [group addArrangedSubview:startupMuteGroup];
     }
     // Independent navigation card: no switch and no change to existing tails.
     if (self.homeChannelRow) {
@@ -486,7 +505,8 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         ![sender isKindOfClass:UISwitch.class]) return;
     if (cell != self.splashCell && cell != self.bottomBarCell &&
         cell != self.featuredAdFilterCell && cell != self.commentInputHiddenCell &&
-        cell != self.hotEntryHiddenCell && cell != self.adFloatCell) return;
+        cell != self.hotEntryHiddenCell && cell != self.adFloatCell &&
+        cell != self.startupMuteCell) return;
     KSSettingItem *item = cell.baseSettingItem;
     if (!ks999_validNativeSwitchCell(cell, item) || sender != cell.rightSwitch ||
         ![item.settingKey isKindOfClass:NSString.class]) return;
@@ -515,6 +535,11 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
                [item.settingKey isEqualToString:KS999AdFloatHiddenKey]) {
         item.currentValue = @(sender.isOn);
         ks999_setAdFloatHiddenEnabled(sender.isOn);
+    } else if (cell == self.startupMuteCell && sender == self.startupMuteCell.rightSwitch &&
+               item == self.startupMuteItem &&
+               [item.settingKey isEqualToString:KS999StartupMuteEnabledKey]) {
+        item.currentValue = @(sender.isOn);
+        ks999_setStartupMuteEnabled(sender.isOn);
     }
 }
 @end
@@ -642,6 +667,38 @@ static BOOL ks999_addOptionalAdFloatSettings(KS999SettingsController *page) {
     return YES;
 }
 
+static BOOL ks999_addOptionalStartupMuteSettings(KS999SettingsController *page) {
+    // Any native factory/ABI failure omits only this card; legacy settings remain available.
+    if (!NSThread.isMainThread || !page) return NO;
+    @try {
+        Class itemClass = NSClassFromString(@"KSSettingItem");
+        KSSettingItem *item = ks999_makeNativeSetting(@"启动默认静音增强", KS999StartupMuteEnabledKey, YES);
+        if (![item isKindOfClass:itemClass] ||
+            ![item.settingKey isEqualToString:KS999StartupMuteEnabledKey]) return NO;
+        item.image = ks999_systemIcon(@"speaker.slash");
+        item.currentValue = @(ks999_isStartupMuteEnabled());
+        item.firstInCard = YES;
+        item.lastInCard = YES;
+        item.cardShowsSeparator = NO;
+        KSSettingItemCell *cell = ks999_makeNativeSettingCell(item, nil);
+        if (!ks999_validNativeSwitchCell(cell, item)) return NO;
+        CGFloat height = [cell.class cellHeightWithItem:item];
+        if (!isfinite(height) || height <= 0) return NO;
+
+        cell.delegate = page;
+        cell.accessibilityIdentifier = KS999StartupMuteEnabledKey;
+        cell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.startup-mute-switch";
+        cell.rightSwitch.accessibilityLabel = item.title;
+        cell.rightSwitch.accessibilityHint = @"下次冷启动仅在快手首次播放时静音；手动开声后本次运行不再强制静音；不修改系统音量";
+        page.startupMuteItem = item;
+        page.startupMuteCell = cell;
+        page.startupMuteHeight = height;
+        return YES;
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+
 static BOOL ks999_addOptionalPublishTimeSettings(KS999SettingsController *page) {
     // ABI/factory failure only omits the navigation row, never the legacy five.
     if (!NSThread.isMainThread || !ks999_publishTimeNativeABI()) return NO;
@@ -735,6 +792,7 @@ void ks999_openSettings(UIResponder *source) {
     hotEntryHiddenItem.firstInCard = NO;
     KS999SettingsController *page = [KS999SettingsController new];
     ks999_addOptionalAdFloatSettings(page); // A failed optional row cannot abort the old page.
+    ks999_addOptionalStartupMuteSettings(page); // Failure omits only the new startup-mute card.
     ks999_addOptionalHomeChannelSettings(page); // Failure omits only the new navigation row.
     ks999_addOptionalFeaturedVideoLimitSettings(page); // Failure omits only the new limit card.
     BOOL hasPublishTimeSettings = ks999_addOptionalPublishTimeSettings(page);

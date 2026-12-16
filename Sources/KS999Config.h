@@ -31,6 +31,12 @@ FOUNDATION_EXPORT NSNotificationName const KS999AdFloatPreferencesDidChangeNotif
 FOUNDATION_EXPORT BOOL ks999_isAdFloatHiddenEnabled(void);
 FOUNDATION_EXPORT void ks999_setAdFloatHiddenEnabled(BOOL enabled);
 
+// Independent default-off preference. Reads never persist defaults. Changing this
+// setting only configures the next cold start; it never changes current playback.
+FOUNDATION_EXPORT NSString *const KS999StartupMuteEnabledKey;
+FOUNDATION_EXPORT BOOL ks999_isStartupMuteEnabled(void);
+FOUNDATION_EXPORT void ks999_setStartupMuteEnabled(BOOL enabled);
+
 FOUNDATION_EXPORT NSString *const KS999SplashAdRemovalKey;
 FOUNDATION_EXPORT NSString *const KS999BottomBarTransparentKey;
 FOUNDATION_EXPORT NSString *const KS999FeaturedAdFilterKey;

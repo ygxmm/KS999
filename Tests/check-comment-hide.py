@@ -49,6 +49,7 @@ class CommentHideContracts(unittest.TestCase):
             "KS999PublishTimeColorKey": "com.ygxmm.ks999.publish_time_color",
             "KS999FeaturedVideoDaysKey": "com.ygxmm.ks999.featured_video_days",
             "KS999AdFloatHiddenKey": "com.ygxmm.ks999.hide_ad_float",
+            "KS999StartupMuteEnabledKey": "com.ygxmm.ks999.startup_mute",
         })
         for declaration in (
             "NSString *const KS999CommentInputHiddenKey;",

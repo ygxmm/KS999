@@ -1,0 +1,280 @@
+#include "KS999StartupMutePolicy.h"
+
+#include <stdio.h>
+
+static unsigned long checks;
+static unsigned long writes;
+
+#define CHECK(condition)                                                        \
+    do {                                                                        \
+        if (!(condition)) {                                                     \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition); \
+            return 1;                                                           \
+        }                                                                       \
+        ++checks;                                                               \
+    } while (0)
+
+static int checkState(const KS999StartupMutePolicy *s,
+                      bool initialized, bool armed, bool consumed, bool manual) {
+    CHECK(s != 0);
+    CHECK(s->initialized == initialized);
+    CHECK(s->armed == armed);
+    CHECK(s->consumed == consumed);
+    CHECK(s->manual == manual);
+    return 0;
+}
+
+/* The production function authorizes the sole native write; this test counts it. */
+static bool applyClaim(KS999StartupMutePolicy *s, bool currentlyEnabled,
+                       bool nativeManualOpen, bool nativeMuted) {
+    const bool shouldMute = ks999_startupMuteClaim(
+        s, currentlyEnabled, nativeManualOpen, nativeMuted);
+    if (shouldMute) ++writes;
+    return shouldMute;
+}
+
+static int testNullSafety(void) {
+    KS999StartupMutePolicy *nullState = 0;
+    ks999_startupMuteInitialize(nullState, true);
+    ks999_startupMuteManualOpen(nullState);
+    CHECK(!ks999_startupMuteClaim(nullState, true, false, false));
+    return 0;
+}
+
+static int testOffThenEnabled(void) {
+    KS999StartupMutePolicy s = {false, false, false, false};
+    writes = 0;
+    ks999_startupMuteInitialize(&s, false);
+    if (checkState(&s, true, false, false, false)) return 1;
+
+    /* Launch OFF has no decision ticket; a later ON cannot create one. */
+    CHECK(!applyClaim(&s, false, false, false));
+    CHECK(!applyClaim(&s, true, false, false));
+    CHECK(writes == 0);
+    return checkState(&s, true, false, false, false);
+}
+
+static int testOnThenOff(void) {
+    KS999StartupMutePolicy s = {false, false, false, false};
+    writes = 0;
+    ks999_startupMuteInitialize(&s, true);
+
+    /* Launch ON but native init observes OFF: consume the ticket without writing. */
+    CHECK(!applyClaim(&s, false, false, false));
+    CHECK(!applyClaim(&s, true, false, false));
+    CHECK(writes == 0);
+    return checkState(&s, true, false, true, false);
+}
+
+static int testSuccessfulClaimAndRepeat(void) {
+    KS999StartupMutePolicy s = {false, false, false, false};
+    writes = 0;
+    ks999_startupMuteInitialize(&s, true);
+    CHECK(applyClaim(&s, true, false, false));
+    CHECK(!applyClaim(&s, false, false, false));
+    CHECK(writes == 1);
+    return checkState(&s, true, false, true, false);
+}
+
+static int testNativeAlreadyMutedNoSecondWrite(void) {
+    KS999StartupMutePolicy s = {false, false, false, false};
+    writes = 0;
+    ks999_startupMuteInitialize(&s, true);
+
+    /* The native mute is already true: no redundant write is authorized. */
+    CHECK(!applyClaim(&s, true, false, true));
+    CHECK(!applyClaim(&s, true, false, false));
+    CHECK(writes == 0);
+    return checkState(&s, true, false, true, false);
+}
+
+static int testManualBeforeAndAfterInitialize(void) {
+    KS999StartupMutePolicy before = {false, false, false, false};
+    writes = 0;
+    ks999_startupMuteManualOpen(&before);
+    if (checkState(&before, false, false, false, true)) return 1;
+
+    /* initialize must preserve the pre-init takeover; it may not force a write. */
+    ks999_startupMuteInitialize(&before, true);
+    CHECK(before.initialized);
+    CHECK(before.manual);
+    CHECK(!applyClaim(&before, true, false, false));
+    CHECK(writes == 0);
+    CHECK(before.manual);
+
+    KS999StartupMutePolicy after = {false, false, false, false};
+    ks999_startupMuteInitialize(&after, true);
+    ks999_startupMuteManualOpen(&after);
+    CHECK(!applyClaim(&after, true, false, false));
+    CHECK(!applyClaim(&after, true, false, false));
+    CHECK(writes == 0);
+    return checkState(&after, true, false, false, true);
+}
+
+static int testInitializeOnlyOnce(void) {
+    KS999StartupMutePolicy s = {false, false, false, false};
+    writes = 0;
+    ks999_startupMuteInitialize(&s, true);
+    CHECK(!applyClaim(&s, false, false, false));
+    CHECK(s.consumed);
+
+    /* Negative regression: a second initialize must not re-arm or unconsume. */
+    ks999_startupMuteInitialize(&s, true);
+    CHECK(!applyClaim(&s, true, false, false));
+    CHECK(writes == 0);
+    if (checkState(&s, true, false, true, false)) return 1;
+
+    KS999StartupMutePolicy preManual = {false, false, false, false};
+    ks999_startupMuteManualOpen(&preManual);
+    ks999_startupMuteInitialize(&preManual, true);
+    ks999_startupMuteInitialize(&preManual, false);
+    CHECK(!applyClaim(&preManual, true, false, false));
+    return 0;
+}
+
+static int testNativeManualAtClaim(void) {
+    KS999StartupMutePolicy s = {false, false, false, false};
+    writes = 0;
+    ks999_startupMuteInitialize(&s, true);
+    CHECK(!applyClaim(&s, true, true, false));
+    CHECK(s.manual);
+    CHECK(!applyClaim(&s, true, false, false));
+    CHECK(writes == 0);
+    return checkState(&s, true, false, true, true);
+}
+
+typedef struct {
+    unsigned op;
+    bool launchOrEnabled;
+    bool nativeManualOpen;
+    bool nativeMuted;
+} Event;
+
+typedef struct {
+    bool initialized;
+    bool armed;
+    bool consumed;
+    bool manual;
+} Shadow;
+
+static unsigned nextRandom(unsigned *seed) {
+    *seed = *seed * 1664525u + 1013904223u;
+    return *seed;
+}
+
+static int compareState(const KS999StartupMutePolicy *actual, const Shadow *expected) {
+    return checkState(actual, expected->initialized, expected->armed,
+                      expected->consumed, expected->manual);
+}
+
+static int runEvent(KS999StartupMutePolicy *actual, Shadow *expected, Event event) {
+    if (event.op == 0) {
+        ks999_startupMuteInitialize(actual, event.launchOrEnabled);
+        if (!expected->initialized) {
+            expected->initialized = true;
+            expected->armed = event.launchOrEnabled;
+            expected->consumed = false;
+        }
+    } else if (event.op == 1) {
+        ks999_startupMuteManualOpen(actual);
+        expected->manual = true;
+        expected->armed = false;
+    } else {
+        const bool eligible = expected->initialized && expected->armed &&
+                              !expected->consumed && !expected->manual;
+        const bool expectedDecision = eligible && event.launchOrEnabled &&
+                                      !event.nativeManualOpen && !event.nativeMuted;
+        const bool actualDecision = applyClaim(actual, event.launchOrEnabled,
+                                               event.nativeManualOpen,
+                                               event.nativeMuted);
+        CHECK(actualDecision == expectedDecision);
+        if (eligible) {
+            expected->consumed = true;
+            expected->armed = false;
+            if (event.nativeManualOpen) expected->manual = true;
+        }
+    }
+    return compareState(actual, expected);
+}
+
+static int testNativeRandomEventSequences(void) {
+    static const Event prelude[] = {
+        {2, true, false, false},  /* claim before init: no effect */
+        {0, true, false, false},  /* one launch initialization */
+        {2, false, false, false}, /* consume without a write */
+        {0, true, false, false},  /* must not re-arm */
+        {2, true, false, false},  /* catches double initialize */
+        {1, false, false, false}, /* native manual takeover */
+        {0, false, false, false}, /* later init must not force */
+        {2, true, true, true}     /* no write after takeover */
+    };
+
+    for (unsigned sequence = 0; sequence != 32; ++sequence) {
+        KS999StartupMutePolicy actual = {false, false, false, false};
+        Shadow expected = {false, false, false, false};
+        writes = 0;
+        for (unsigned i = 0; i != sizeof(prelude) / sizeof(prelude[0]); ++i) {
+            if (runEvent(&actual, &expected, prelude[i])) return 1;
+        }
+        CHECK(writes == 0);
+
+        unsigned seed = 0x9e3779b9u ^ (sequence * 0x45d9f3bu);
+        for (unsigned i = 0; i != 128; ++i) {
+            const unsigned r = nextRandom(&seed);
+            const Event event = {
+                r % 3u,
+                (nextRandom(&seed) & 1u) != 0,
+                (nextRandom(&seed) & 1u) != 0,
+                (nextRandom(&seed) & 1u) != 0
+            };
+            if (runEvent(&actual, &expected, event)) return 1;
+        }
+        CHECK(writes == 0);
+        CHECK(actual.manual);
+        CHECK(!actual.armed);
+        CHECK(actual.consumed);
+    }
+    return 0;
+}
+
+static int testAllBinaryCombinations(void) {
+    for (unsigned launch = 0; launch != 2; ++launch) {
+        for (unsigned current = 0; current != 2; ++current) {
+            for (unsigned nativeManual = 0; nativeManual != 2; ++nativeManual) {
+                for (unsigned nativeMuted = 0; nativeMuted != 2; ++nativeMuted) {
+                    KS999StartupMutePolicy s = {false, false, false, false};
+                    writes = 0;
+                    ks999_startupMuteInitialize(&s, launch != 0);
+                    const bool expected = launch != 0 && current != 0 &&
+                                          nativeManual == 0 && nativeMuted == 0;
+                    CHECK(applyClaim(&s, current != 0, nativeManual != 0,
+                                     nativeMuted != 0) == expected);
+                    CHECK(writes == (expected ? 1u : 0u));
+                    CHECK(s.initialized);
+                    CHECK(!s.armed);
+                    CHECK(s.consumed == (launch != 0));
+                    CHECK(s.manual == (launch != 0 && nativeManual != 0));
+                    CHECK(!applyClaim(&s, true, false, false));
+                    CHECK(writes == (expected ? 1u : 0u));
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+int main(void) {
+    if (testNullSafety()) return 1;
+    if (testOffThenEnabled()) return 1;
+    if (testOnThenOff()) return 1;
+    if (testSuccessfulClaimAndRepeat()) return 1;
+    if (testNativeAlreadyMutedNoSecondWrite()) return 1;
+    if (testManualBeforeAndAfterInitialize()) return 1;
+    if (testInitializeOnlyOnce()) return 1;
+    if (testNativeManualAtClaim()) return 1;
+    if (testNativeRandomEventSequences()) return 1;
+    if (testAllBinaryCombinations()) return 1;
+    printf("startup mute policy C11/C++17 direct production-header tests: %lu checks: pass\n",
+           checks);
+    return 0;
+}

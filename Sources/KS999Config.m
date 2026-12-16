@@ -212,6 +212,30 @@ void ks999_setAdFloatHiddenEnabled(BOOL enabled) {
     });
 }
 
+NSString *const KS999StartupMuteEnabledKey = @"com.ygxmm.ks999.startup_mute";
+static dispatch_once_t ks999_startupMutePreferenceOnce;
+static atomic_bool ks999_startupMutePreferenceCache;
+
+static void ks999_loadStartupMutePreference(void) {
+    dispatch_once(&ks999_startupMutePreferenceOnce, ^{
+        // Missing preference is off. Reading the setting never writes a default.
+        BOOL enabled = [NSUserDefaults.standardUserDefaults boolForKey:KS999StartupMuteEnabledKey];
+        atomic_store(&ks999_startupMutePreferenceCache, enabled);
+    });
+}
+
+BOOL ks999_isStartupMuteEnabled(void) {
+    ks999_loadStartupMutePreference();
+    return atomic_load(&ks999_startupMutePreferenceCache);
+}
+
+void ks999_setStartupMuteEnabled(BOOL enabled) {
+    ks999_loadStartupMutePreference();
+    // Publish the immutable snapshot only after the persisted value is committed.
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:KS999StartupMuteEnabledKey];
+    atomic_store(&ks999_startupMutePreferenceCache, enabled);
+}
+
 NSString *const KS999SplashAdRemovalKey = @"com.ygxmm.ks999.remove_splash_ads";
 NSString *const KS999BottomBarTransparentKey = @"com.ygxmm.ks999.bottom_bar_transparent";
 NSString *const KS999FeaturedAdFilterKey = @"com.ygxmm.ks999.filter_featured_ads";
