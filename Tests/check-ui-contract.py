@@ -52,6 +52,8 @@ class UIContracts(unittest.TestCase):
         expected.update({
             ('KS999KwaiStartupMuteManager', 'init'),
             ('KS999KwaiStartupMuteManager', 'setMunualOpen:reason:'),
+            ('KS999KwaiStartupMuteManager', 'handleVolumeChangeWith:previousVolume:'),
+            ('KS999KwaiStartupMuteTabbarProvider', 'processor_musicMuteEvent'),
             ('KS999KwaiLivePreview', 'viewWillAppear:'),
             ('KS999KwaiLivePreview', 'viewDidLayoutSubviews'),
             ('KS999KwaiLivePreview', 'viewDidDisappear:'),

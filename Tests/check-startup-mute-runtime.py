@@ -173,8 +173,8 @@ class StartupMuteRuntimeContracts(unittest.TestCase):
 
     def test_single_native_initializer_and_manual_takeover_hook(self):
         hook = code(hook_block(H))
-        self.assertEqual(len(re.findall(r"(?m)^\s*-\s*\(", hook)), 2)
-        self.assertEqual(re.findall(r"%hook\s+(\w+)", code(H)), ["KS999KwaiStartupMuteManager"])
+        self.assertEqual(len(re.findall(r"(?m)^\s*-\s*\(", hook)), 3)
+        self.assertEqual(re.findall(r"%hook\s+(\w+)", code(H)), ["KS999KwaiStartupMuteManager", "KS999KwaiStartupMuteTabbarProvider"])
         init = code(body(hook, "- (id)init"))
         self.assertRegex(init, r"KS999StartupMuteInitScope\s+scope\s*;")
         self.assertNotRegex(init, r"\b(?:static|__block|__unsafe_unretained|malloc|calloc|retain|release)\b")
@@ -190,14 +190,13 @@ class StartupMuteRuntimeContracts(unittest.TestCase):
         self.assertRegex(init, r"return\s+result\s*;")
         self.assertNotIn("@catch", init)
         manual = code(body(hook, "- (void)setMunualOpen:"))
-        capture = re.search(r"const\s+void\s*\*\s*(\w+)\s*=\s*__builtin_extract_return_addr\s*\(\s*__builtin_return_address\s*\(\s*0\s*\)\s*\)\s*;", manual)
-        self.assertIsNotNone(capture, "capture the native return address in the setter hook, not a helper")
         args = all_call_arguments(manual, "ks999_startupMuteManualArgument")
-        self.assertEqual(args, [["self", "manual", capture.group(1)]])
+        self.assertEqual(args, [["self", "manual"]])
         self.assertRegex(manual, r"const\s+BOOL\s+forwarded\s*=\s*ks999_startupMuteManualArgument\s*\(")
         self.assertEqual(len(re.findall(r"%orig\b", manual)), 1)
         self.assertRegex(manual, r"%orig\s*\(\s*forwarded\s*,\s*reason\s*\)\s*;")
         self.assertLess(manual.index("ks999_startupMuteManualArgument"), manual.index("%orig"))
+        self.assertNotRegex(manual, r"return_address|__builtin_return_address")
         self.assertNotIn("ks999_noteStartupMuteManualOpen", code(H + M))
 
     def test_fail_closed_exact_runtime_abi(self):
@@ -208,8 +207,8 @@ class StartupMuteRuntimeContracts(unittest.TestCase):
         self.assertRegex(abi, r"method\s*\?\s*method_getTypeEncoding\s*\(\s*method\s*\)\s*:\s*NULL")
         self.assertRegex(abi, r"return\s+actual\s*&&\s*strcmp\s*\(\s*actual\s*,\s*encoding\s*\)\s*==\s*0")
         checks = all_call_arguments(installer, "ks999_startupMuteMethod")
-        self.assertEqual(len(checks), 5)
-        expected = {"init": "@16@0:8", "munualOpen": "B16@0:8", "shouldMute": "B16@0:8", "setShouldMute:": "v20@0:8B16", "setMunualOpen:reason:": "v28@0:8B16@20"}
+        self.assertEqual(len(checks), 7)
+        expected = {"init": "@16@0:8", "munualOpen": "B16@0:8", "shouldMute": "B16@0:8", "setShouldMute:": "v20@0:8B16", "setMunualOpen:reason:": "v28@0:8B16@20", "handleVolumeChangeWith:previousVolume:": "v32@0:8d16d24", "processor_musicMuteEvent": "v16@0:8"}
         for selector, encoding in expected.items():
             matching = [args for args in checks if selector in args[1] and args[2] == '"' + encoding + '"']
             self.assertTrue(matching, "missing ABI gate for " + selector)
@@ -217,38 +216,51 @@ class StartupMuteRuntimeContracts(unittest.TestCase):
         self.assertLess(installer.index("%init("), installer.index("installed = YES;"))
         self.assertIn('objc_lookUpClass("KSSlideMuteManager")', installer)
 
-    def test_verified_native_producer_callsite_version_and_image_gate(self):
-        verified = code(body(M, "static BOOL ks999_isVerifiedAutomaticInitCaller("))
-        rejections = [nearest_if_guard(verified, m.start()) for m in re.finditer(r"\breturn\s+NO\s*;", verified)]
-        gates = normalized(" ".join(rejections))
-        self.assertIn('![bundle.bundleIdentifierisEqualToString:@"com.jiangjia.gif"]', gates)
-        for key, value in (("CFBundleVersion", "10118"),):
-            self.assertIn('![[bundleobjectForInfoDictionaryKey:@"' + key + '"]isEqualToString:@"' + value + '"]', gates,
-                          "normalization must fail closed on a different app build: " + key)
-        self.assertIn("!caller", gates)
-        self.assertRegex(verified, r"const\s+struct\s+mach_header\s*\*\s*mainHeader\s*=\s*_dyld_get_image_header\s*\(\s*0\s*\)")
-        self.assertIn("!mainHeader", gates)
-        self.assertRegex(verified, r"pc\s*=\s*\(\s*uintptr_t\s*\)\s*caller")
-        self.assertRegex(verified, r"base\s*=\s*\(\s*uintptr_t\s*\)\s*mainHeader")
-        final_return = re.findall(r"\breturn\s+([^;]+);", verified)[-1]
-        self.assertRegex(final_return, r"pc\s*>=\s*base\s*&&")
-        offset = re.search(r"pc\s*-\s*base\s*==\s*\(\s*uintptr_t\s*\)\s*(0[xX][0-9a-fA-F]+)", final_return)
-        self.assertIsNotNone(offset, "only the exact image-relative native producer is trusted")
-        self.assertEqual(int(offset.group(1), 16), 0x0C95AC38)
-        self.assertNotIn("||", final_return)
+    def test_automatic_open_is_proved_by_single_native_init_scope_not_return_address(self):
+        self.assertNotIn("_dyld_get_image_header", M)
+        self.assertNotRegex(code(M + H), r"__builtin_return_address|nativeCaller|0x0c95ac38")
+        self.assertNotIn("ks999_isVerifiedAutomaticInitCaller", M)
+        manual = code(body(M, "BOOL ks999_startupMuteManualArgument("))
+        self.assertIn("NSThread.isMainThread", manual)
+        self.assertIn("scope->active", manual)
+        self.assertIn("!scope->previous", normalized(manual))
+        self.assertIn("!scope->ambiguous", manual)
+        self.assertIn("!scope->observedManualOpen", manual)
+        self.assertIn("scope->receiver==(__bridgevoid*)manager", normalized(manual))
+
+    def test_user_volume_and_icon_events_mark_intent_before_native_dispatch(self):
+        hook = code(hook_block(H))
+        volume = code(body(hook, "- (void)handleVolumeChangeWith:"))
+        self.assertIn("volume!=previousVolume", normalized(volume))
+        marker = volume.index("ks999_startupMuteNoteUserIntent")
+        original = volume.index("%orig")
+        self.assertLess(marker, original)
+        self.assertRegex(volume, r"%orig\s*\(\s*volume\s*,\s*previousVolume\s*\)\s*;")
+        match = re.search(r"%hook\s+KS999KwaiStartupMuteTabbarProvider\b(.*?)%end", H, re.S)
+        self.assertIsNotNone(match)
+        icon = code(match.group(1))
+        event = code(body(icon, "- (void)processor_musicMuteEvent"))
+        self.assertLess(event.index("ks999_startupMuteNoteUserIntent"), event.index("%orig"))
+        self.assertEqual(len(re.findall(r"%orig\b", event)), 1)
+        note = code(body(M, "void ks999_startupMuteNoteUserIntent("))
+        self.assertIn("@synchronized", note)
+        self.assertIn("ks999_startupMuteManualOpen(&ks999_startupMuteState)", normalized(note))
+        self.assertIn("scope->userIntent=YES;", normalized(note))
+        setter = code(body(M, "BOOL ks999_startupMuteManualArgument("))
+        self.assertRegex(setter, r"if\s*\(\s*markedUserIntent\s*\|\|\s*state->manual\s*\)\s*return\s+YES\s*;")
 
     def test_stack_tls_main_thread_exact_receiver_and_one_normalization(self):
         header = (ROOT / "Sources/KS999StartupMute.h").read_text()
         fields = code(body(header, "typedef struct KS999StartupMuteInitScope"))
         self.assertRegex(fields, r"void\s*\*\s*receiver\s*;")
         self.assertRegex(fields, r"KS999StartupMuteInitScope\s*\*\s*previous\s*;")
-        for field in ("observedManualOpen", "ambiguous", "active"):
+        for field in ("observedManualOpen", "userIntent", "ambiguous", "active"):
             self.assertRegex(fields, r"BOOL\s+" + field + r"\s*;")
         for source in (header, M):
-            self.assertRegex(code(source), r"BOOL\s+ks999_startupMuteManualArgument\s*\(\s*id\s+\w+\s*,\s*BOOL\s+\w+\s*,\s*const\s+void\s*\*\s*\w+\s*\)")
+            self.assertRegex(code(source), r"BOOL\s+ks999_startupMuteManualArgument\s*\(\s*id\s+\w+\s*,\s*BOOL\s+\w+\s*\)")
         self.assertRegex(code(M), r"static\s+__thread\s+KS999StartupMuteInitScope\s*\*\s*ks999_startupMuteInitScopes\s*;")
         begin = code(body(M, "void ks999_startupMuteBeginInitialization("))
-        for fragment in ("scope->previous=previous;", "scope->observedManualOpen=NO;", "scope->ambiguous=previous!=NULL;", "scope->active=YES;", "ks999_startupMuteInitScopes=scope;"):
+        for fragment in ("scope->previous=previous;", "scope->observedManualOpen=NO;", "scope->userIntent=NO;", "scope->ambiguous=previous!=NULL;", "scope->active=YES;", "ks999_startupMuteInitScopes=scope;"):
             self.assertIn(fragment, normalized(begin))
         self.assertRegex(begin, r"for\s*\([^;]*\*\s*(\w+)\s*=\s*previous\s*;\s*\1\s*;\s*\1\s*=\s*\1->previous\s*\)\s*\1->ambiguous\s*=\s*YES")
         self.assertIn("scope->receiver=manager?(__bridgevoid*)manager:NULL;", normalized(begin))
@@ -261,14 +273,18 @@ class StartupMuteRuntimeContracts(unittest.TestCase):
         trusted = forward[0][2]
         proof = re.search(r"\b" + re.escape(trusted) + r"\s*=\s*([^;]+);", manual)
         self.assertIsNotNone(proof)
-        terms = set(normalized(proof.group(1)).split("&&"))
-        self.assertEqual(terms, {"NSThread.isMainThread", "scope", "scope->active", "!scope->ambiguous", "!scope->observedManualOpen", "manager", "scope->receiver==(__bridgevoid*)manager", "ks999_isVerifiedAutomaticInitCaller(nativeCaller)"})
-        published = re.search(r"\bif\s*\(([^)]*)\)\s*(?:\{\s*)?scope->observedManualOpen\s*=\s*YES", manual)
-        self.assertIsNotNone(published)
-        self.assertEqual(set(normalized(published.group(1)).split("&&")), {trusted, "!forwarded"})
+        self.assertEqual(set(normalized(proof.group(1)).split("&&")), {
+            "NSThread.isMainThread", "scope", "ks999_startupMuteInitScopes==scope", "scope->active",
+            "!scope->previous", "!scope->ambiguous", "!scope->observedManualOpen", "!scope->userIntent", "manager",
+            "scope->receiver==(__bridgevoid*)manager"})
+        consumed = manual.index("if (trustedInternalAutoOpen) scope->observedManualOpen = YES;")
+        policy = manual.index("ks999_startupMuteForwardManual")
+        self.assertLess(consumed, policy, "spend scope proof before policy gating or native dispatch")
+        self.assertRegex(manual, r"if\s*\(\s*trustedInternalAutoOpen\s*\)\s*scope->observedManualOpen\s*=\s*YES\s*;")
+        self.assertRegex(manual, r"if\s*\(\s*trustedInternalAutoOpen\s*&&\s*forwarded\s*\)\s*ks999_startupMuteManualOpen\s*\(\s*state\s*\)")
         self.assertRegex(manual, r"return\s+forwarded\s*;")
         self.assertIn("@synchronized", manual)
-        self.assertNotRegex(manual, r"setShouldMute|setMunualOpen|startupMuteClaim\s*\(")
+        self.assertNotRegex(manual, r"setShouldMute|setMunualOpen|startupMuteClaim\s*\(|nativeCaller|verifiedAutomatic")
 
     def test_exception_nested_or_changed_result_unwinds_without_authorized_claim(self):
         end = code(body(M, "void ks999_startupMuteEndInitialization("))

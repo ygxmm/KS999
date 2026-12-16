@@ -354,6 +354,124 @@ static int testOldManualExemptionCannotRestoreUserOpen(void) {
     return 0;
 }
 
+/* Minimal dispatch state for the source-marker contract. The runtime tests
+ * separately bind these transitions to the actual Objective-C entry points. */
+typedef struct {
+    bool active;
+    bool userIntent;
+    bool observedManualOpen;
+} TestInitScope;
+
+typedef enum {
+    TestUserVolumeInput,
+    TestUserIconInput
+} TestUserInput;
+
+static void simulateVerifiedUserIntent(KS999StartupMutePolicy *s,
+                                       TestInitScope *scope,
+                                       TestUserInput input) {
+    (void)input; /* Both verified entry points share the production note helper. */
+    if (scope && scope->active) scope->userIntent = true;
+    ks999_startupMuteManualOpen(s);
+}
+
+static int testAutomaticInitThenVolumeOrIconUserTakesOver(void) {
+    for (unsigned input = TestUserVolumeInput; input <= TestUserIconInput; ++input) {
+        KS999StartupMutePolicy s = {false, false, false, false};
+        NativeBoundary native = {false, false, 0, 0, 0, 0};
+        TestInitScope scope = {true, false, false};
+        writes = 0;
+        ks999_startupMuteInitialize(&s, true);
+
+        /* The one trusted initialization YES is sent to native as NO. */
+        const bool automatic = ks999_startupMuteForwardManual(&s, true, true);
+        CHECK(!automatic);
+        scope.observedManualOpen = true;
+        simulateNativeManual(&native, automatic);
+        CHECK(native.noCalls == 1 && !native.manual && !native.muted);
+
+        /* Init completion claims exactly one mute write before user input. */
+        CHECK(applyClaim(&s, true, native.manual, native.muted));
+        CHECK(writes == 1);
+        native.muted = true; /* The authorized setShouldMute:YES write. */
+        CHECK(!native.manual && native.muted);
+
+        /* Physical volume movement and the user icon event both use this path. */
+        simulateVerifiedUserIntent(&s, &scope, (TestUserInput)input);
+        CHECK(scope.userIntent);
+        CHECK(s.manual && !s.armed);
+        const bool userYes = ks999_startupMuteForwardManual(&s, true, false);
+        CHECK(userYes);
+        simulateNativeManual(&native, userYes);
+        CHECK(native.manual && !native.muted);
+        CHECK(native.unmuteTransitions == 1);
+        CHECK(native.sameYesCalls == 0);
+        CHECK(!applyClaim(&s, true, native.manual, native.muted));
+        CHECK(writes == 1);
+        CHECK(s.consumed && s.manual && !s.armed);
+    }
+    return 0;
+}
+
+static int testUserInputBeforeAutomaticYesIsNotSuppressedOrRemuted(void) {
+    for (unsigned input = TestUserVolumeInput; input <= TestUserIconInput; ++input) {
+        KS999StartupMutePolicy s = {false, false, false, false};
+        NativeBoundary native = {false, true, 0, 0, 0, 0};
+        TestInitScope scope = {true, false, false};
+        writes = 0;
+        ks999_startupMuteInitialize(&s, true);
+
+        /* A user event arrives inside init before native's automatic YES. */
+        simulateVerifiedUserIntent(&s, &scope, (TestUserInput)input);
+        CHECK(scope.userIntent && s.manual && !s.armed);
+        const bool userYes = ks999_startupMuteForwardManual(&s, true, false);
+        CHECK(userYes); /* User's setter reaches native unchanged. */
+        simulateNativeManual(&native, userYes);
+        CHECK(native.manual && !native.muted);
+        CHECK(native.unmuteTransitions == 1);
+
+        /* userIntent makes the later init YES ineligible for normalization. */
+        const bool trustedAutomatic = !scope.userIntent && !scope.observedManualOpen;
+        CHECK(!trustedAutomatic);
+        const bool laterAutomatic = ks999_startupMuteForwardManual(
+            &s, true, trustedAutomatic);
+        CHECK(laterAutomatic);
+        simulateNativeManual(&native, laterAutomatic);
+        CHECK(native.manual && !native.muted);
+        CHECK(native.sameYesCalls == 1);
+
+        /* Finish must not reclaim/consume the ticket or issue a remute. */
+        CHECK(!applyClaim(&s, true, native.manual, native.muted));
+        CHECK(writes == 0);
+        CHECK(s.manual && !s.armed && !s.consumed);
+        CHECK(native.unmuteTransitions == 1 && !native.muted);
+    }
+    return 0;
+}
+
+static int testNoUserIntentKeepsStartupMute(void) {
+    KS999StartupMutePolicy s = {false, false, false, false};
+    NativeBoundary native = {false, false, 0, 0, 0, 0};
+    TestInitScope scope = {true, false, false};
+    writes = 0;
+    ks999_startupMuteInitialize(&s, true);
+
+    const bool automatic = ks999_startupMuteForwardManual(&s, true, true);
+    CHECK(!automatic);
+    scope.observedManualOpen = true;
+    simulateNativeManual(&native, automatic);
+    CHECK(!native.manual && !native.muted);
+    CHECK(applyClaim(&s, true, native.manual, native.muted));
+    native.muted = true; /* One native setShouldMute:YES; no system-volume mutation. */
+    CHECK(writes == 1);
+    CHECK(native.muted && !native.manual);
+    CHECK(!scope.userIntent);
+    CHECK(s.consumed && !s.armed && !s.manual);
+    CHECK(!applyClaim(&s, true, native.manual, native.muted));
+    CHECK(writes == 1);
+    return 0;
+}
+
 int main(void) {
     if (testNullSafety()) return 1;
     if (testOffThenEnabled()) return 1;
@@ -368,6 +486,9 @@ int main(void) {
     if (testForwardManualNativeInitThenUser()) return 1;
     if (testForwardManualTakeoverBeforeClaim()) return 1;
     if (testOldManualExemptionCannotRestoreUserOpen()) return 1;
+    if (testAutomaticInitThenVolumeOrIconUserTakesOver()) return 1;
+    if (testUserInputBeforeAutomaticYesIsNotSuppressedOrRemuted()) return 1;
+    if (testNoUserIntentKeepsStartupMute()) return 1;
     printf("startup mute policy C11/C++17 direct production-header tests: %lu checks: pass\n", checks);
     return 0;
 }

@@ -4,8 +4,6 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <string.h>
-#import <mach-o/dyld.h>
-#import <stdint.h>
 
 // One process, one startup decision. No timers, playback loop, or persistent latch.
 static KS999StartupMutePolicy ks999_startupMuteState;
@@ -24,34 +22,44 @@ void ks999_prepareStartupMute(void) {
     }
 }
 
-static BOOL ks999_isVerifiedAutomaticInitCaller(const void *caller) {
-    NSBundle *bundle = NSBundle.mainBundle;
-    if (![bundle.bundleIdentifier isEqualToString:@"com.jiangjia.gif"] ||
-        ![bundle objectForInfoDictionaryKey:@"CFBundleVersion"] ||
-        ![[bundle objectForInfoDictionaryKey:@"CFBundleVersion"] isEqualToString:@"10118"] ||
-        !caller) return NO;
-    const struct mach_header *mainHeader = _dyld_get_image_header(0);
-    if (!mainHeader) return NO;
-    const uintptr_t pc = (uintptr_t)caller;
-    const uintptr_t base = (uintptr_t)mainHeader;
-    // Read-only capture on 14.11.10 (10118) proved the automatic init callsite.
-    return pc >= base && pc - base == (uintptr_t)0x0c95ac38;
+void ks999_startupMuteNoteUserIntent(void) {
+    @synchronized (ks999_startupMuteLock()) {
+        KS999StartupMuteInitScope *scope = ks999_startupMuteInitScopes;
+        // Keep the scope marker only for a main-thread event observed while
+        // native initialization is active. The policy takeover is permanent
+        // for every verified source event, including one outside init.
+        if (NSThread.isMainThread && scope && scope->active) {
+            scope->userIntent = YES;
+        }
+        ks999_startupMuteManualOpen(&ks999_startupMuteState);
+    }
 }
 
-BOOL ks999_startupMuteManualArgument(id manager, BOOL manual,
-                                     const void *nativeCaller) {
+BOOL ks999_startupMuteManualArgument(id manager, BOOL manual) {
     if (!manual) return NO;
-    KS999StartupMuteInitScope *scope = ks999_startupMuteInitScopes;
-    const BOOL trustedInternalAutoOpen = NSThread.isMainThread && scope && scope->active &&
-        !scope->ambiguous && !scope->observedManualOpen && manager &&
-        scope->receiver == (__bridge void *)manager &&
-        ks999_isVerifiedAutomaticInitCaller(nativeCaller);
     @synchronized (ks999_startupMuteLock()) {
         KS999StartupMutePolicy *state = &ks999_startupMuteState;
-        // Consume the one proof before forwarding; no generic init-scope waiver.
+        KS999StartupMuteInitScope *scope = ks999_startupMuteInitScopes;
+        const BOOL markedUserIntent = NSThread.isMainThread && scope &&
+            scope->active && scope->userIntent;
+        // A verified source marker has already transferred ownership to the
+        // native path. In particular, never normalize the following YES.
+        if (markedUserIntent || state->manual) return YES;
+
+        const BOOL trustedInternalAutoOpen = NSThread.isMainThread && scope &&
+            ks999_startupMuteInitScopes == scope && scope->active &&
+            !scope->previous && !scope->ambiguous && !scope->observedManualOpen &&
+            !scope->userIntent && manager &&
+            scope->receiver == (__bridge void *)manager;
+        // Spend the scope's one YES allowance as soon as source ownership is
+        // established, independently of the preference and policy state.
+        if (trustedInternalAutoOpen) scope->observedManualOpen = YES;
+
         const BOOL forwarded = ks999_startupMuteForwardManual(
             state, ks999_isStartupMuteEnabled(), trustedInternalAutoOpen);
-        if (trustedInternalAutoOpen && !forwarded) scope->observedManualOpen = YES;
+        // A trusted source that cannot be normalized is still native YES and
+        // must transfer ownership just like every untrusted YES.
+        if (trustedInternalAutoOpen && forwarded) ks999_startupMuteManualOpen(state);
         return forwarded;
     }
 }
@@ -86,8 +94,8 @@ static void ks999_finishStartupMuteInitialization(id manager) {
             const BOOL nativeMuted = read(manager, sel_registerName("shouldMute"));
             if (!ks999_startupMuteClaim(state, ks999_isStartupMuteEnabled(),
                                         nativeManual, nativeMuted)) return;
-            // Normalization happened at the proven setter call site. A native
-            // manual bit that remains true is therefore a real takeover.
+            // The one startup-scope YES was normalized before native dispatch;
+            // any native manual bit that remains true is a later takeover.
             const BOOL finalManual = read(manager, sel_registerName("munualOpen"));
             if (state->manual) return;
             if (finalManual) {
@@ -111,6 +119,7 @@ void ks999_startupMuteBeginInitialization(KS999StartupMuteInitScope *scope, id m
     scope->previous = previous;
     scope->receiver = manager ? (__bridge void *)manager : NULL;
     scope->observedManualOpen = NO;
+    scope->userIntent = NO;
     scope->ambiguous = previous != NULL;
     scope->active = YES;
     ks999_startupMuteInitScopes = scope;
@@ -135,6 +144,7 @@ void ks999_startupMuteEndInitialization(KS999StartupMuteInitScope *scope,
     scope->active = NO;
     scope->ambiguous = YES;
     scope->observedManualOpen = NO;
+    scope->userIntent = NO;
     scope->receiver = NULL;
     scope->previous = NULL;
     if (!isTop) return;
