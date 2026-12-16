@@ -2,9 +2,11 @@
 
 ## 环境
 
-需要 Theos、iOS SDK、Clang、ldid 与 dpkg。主工程收集 `Hooks/*.xm` 和 `Sources/*.m`；编译包版本通过 `KS999_PACKAGE_VERSION=$(THEOS_PACKAGE_BASE_VERSION)` 内嵌到关于页，不读取快手 App 的版本冒充插件版本。
+需要 Theos、iOS SDK、Clang、ldid 与 Debian 包校验工具。主工程收集 `Hooks/*.xm` 和 `Sources/*.m`；插件在 Xcode 主机上编译成 arm64 与 arm64e。包随后交给 Ubuntu job 用 `dpkg-deb` 检查相同 SHA-256 的原生构建产物，不在 macOS runner 上排 Homebrew 的 Intel 工具源码构建队列。
 
-日常保留本地编译方式。正式三环境双架构构建使用本仓库 `Build KS999` 工作流：macOS／Xcode 16.4、固定提交的 RootHide Theos、`iPhoneOS16.5.sdk`。此 SDK 目录的上游元数据实际可能为 16.4，不能把目录名当成链接版本的证明。
+推送 main 时，工作流默认使用公开仓库免费的 `macos-15-intel`（Xcode 16.4）构建，再由 `ubuntu-24.04` 验包；手动运行可选 `macos-15` Apple Silicon。Intel 主机只安装有固定 SHA-256 和 Mach-O 架构门禁的 ldid，Theos 使用固定提交内的 `dm.pl` 并将 DEB 压缩设为 gzip，Ubuntu 对 DEB 执行实际元数据与 arm64/arm64e payload 校验。两种主机的 iPhoneOS16.5 SDK 都使用相同的摘要固定缓存。插件版本会内嵌到关于页；不读取快手 App 的版本冒充插件版本。
+
+日常保留本地编译方式。正式三环境构建仍使用同一固定 RootHide Theos 和 Xcode 16.4；构建本身不会发布 Release。
 
 本地命令：
 

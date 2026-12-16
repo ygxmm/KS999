@@ -3,6 +3,13 @@ name: Build KS999
 on:
   workflow_dispatch:
     inputs:
+      build_host:
+        description: macOS 15 host for Xcode 16.4 (both produce arm64 and arm64e)
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
       build_variant:
         description: Build environment; use all for release preparation
         type: choice
@@ -29,12 +36,12 @@ env:
 jobs:
   build:
     name: Build (${{ matrix.build_variant }})
-    runs-on: macos-15
+    runs-on: ${{ inputs.build_host == 'macos-15' && 'macos-15' || 'macos-15-intel' }}
     outputs:
       package_version: ${{ steps.bump.outputs.package_version }}
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &build_variants
         build_variant: ${{ fromJSON(inputs.build_variant == 'all' && '["rootful","rootless","roothide"]' || inputs.build_variant == 'rootful' && '["rootful"]' || inputs.build_variant == 'rootless' && '["rootless"]' || '["roothide"]') }}
 
     steps:
@@ -98,7 +105,7 @@ jobs:
             .ci-sdk-cache/sdk-manifest-v1.json
           key: ks999-sdk-v1-${{ runner.os }}-${{ runner.arch }}-0222fd5413cf4b9af096f37b4621afa2688572f7
 
-      - name: Install Theos dependencies (native bottles only)
+      - name: Prepare Theos tools for the native host
         timeout-minutes: 8
         run: python3 .github/scripts/prepare-ci-dependencies.py
 
@@ -116,22 +123,56 @@ jobs:
             rm "$binary"
           done
 
+      - name: Build Package
+        run: sh build.sh "${{ matrix.build_variant }}"
+
+      - name: Record Xcode toolchain and staged lipo evidence
+        run: |
+          python3 .github/scripts/collect-release.py native \
+            --variant "${{ matrix.build_variant }}" \
+            --version "${{ steps.bump.outputs.package_version }}" \
+            --source-sha "${{ github.sha }}" \
+            --theos "$THEOS" --packages ./packages \
+            --output ./packages/native.json
+
+      - name: Transfer native build to verification
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-input-${{ matrix.build_variant }}
+          path: |
+            packages/*.deb
+            packages/native.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  verify:
+    name: Verify (${{ matrix.build_variant }})
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: *build_variants
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: native-input-${{ matrix.build_variant }}
+          path: ./packages
+
       - name: Verify release artifact collector
         run: python3 .github/scripts/test_collect_release.py
-
-      - name: Build Package
-        run: |
-          sh build.sh "${{ matrix.build_variant }}"
-          echo "=== .deb files ==="
-          python3 -c 'from pathlib import Path; print("\n".join(str(p) for p in Path("packages").glob("*.deb")))'
 
       - name: Collect and verify release artifacts
         run: |
           python3 .github/scripts/collect-release.py collect \
             --variant "${{ matrix.build_variant }}" \
-            --version "${{ steps.bump.outputs.package_version }}" \
+            --version "${{ needs.build.outputs.package_version }}" \
             --source-sha "${{ github.sha }}" \
-            --theos "$THEOS" \
+            --native-receipt ./packages/native.json \
             --packages ./packages \
             --output "./release-assets/${{ matrix.build_variant }}"
 

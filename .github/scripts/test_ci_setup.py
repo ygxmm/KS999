@@ -477,14 +477,90 @@ class SDKCache(unittest.TestCase):
         self.assertEqual(self.tree, actual.split()[2])
 
 
+class IntelTools(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.env = self.root / 'env'
+        self.path = self.root / 'path'
+        self.enterContext(mock.patch.dict(os.environ, {'RUNNER_TEMP': str(self.root),
+            'GITHUB_PATH': str(self.path), 'GITHUB_ENV': str(self.env)}))
+        self.blob = b'fixture only'
+        self.enterContext(mock.patch.object(deps, 'INTEL_SHA256', deps.hashlib.sha256(self.blob).hexdigest()))
+        self.enterContext(mock.patch.object(deps.os, 'access', return_value=True))
+        self.enterContext(mock.patch.object(deps, 'run', side_effect=self.command))
+        self.executed = False
+        self.machine = 'x86_64'
+        self.archs = 'x86_64'
+
+    def command(self, args, **kwargs):
+        cmd = list(map(str, args))
+        output, err = '', ''
+        if cmd == ['uname', '-s']:
+            output = 'Darwin'
+        elif cmd == ['uname', '-m']:
+            output = self.machine
+        elif cmd == ['sw_vers', '-productVersion']:
+            output = '15.8'
+        elif cmd[0] == '/usr/bin/curl':
+            self.assertEqual(cmd[-1], deps.INTEL_LDID)
+            self.assertIn('--proto-redir', cmd)
+            Path(cmd[-2]).write_bytes(self.blob)
+        elif cmd[:3] == ['xcrun', 'lipo', '-archs']:
+            output = self.archs
+        elif cmd == [str(self.root / 'ks999-intel-tools/ldid')]:
+            self.executed = True
+            self.assertEqual(kwargs['extra_env']['DYLD_PRINT_LIBRARIES'], '1')
+            output = 'Usage: ldid -S'
+            err = 'dyld[123]: <fixture> /usr/lib/libSystem.B.dylib\n'
+        else:
+            self.fail(cmd)
+        return subprocess.CompletedProcess(cmd, 0, output, err)
+
+    def test_only_verified_tool_is_published_without_brew(self):
+        deps.main('X64')
+        self.assertTrue(self.executed)
+        self.assertEqual(self.path.read_text().strip(), str(self.root / 'ks999-intel-tools'))
+        self.assertEqual(self.env.read_text().strip(), 'THEOS_PLATFORM_DEB_COMPRESSION_TYPE=gzip')
+
+    def test_bad_digest_stops_before_execution(self):
+        self.blob += b'corrupted'
+        with self.assertRaisesRegex(deps.SetupError, 'SHA-256'):
+            deps.main('X64')
+        self.assertFalse(self.executed or self.env.exists() or self.path.exists())
+
+    def test_wrong_binary_architecture_is_rejected(self):
+        self.archs = 'arm64'
+        with self.assertRaisesRegex(deps.SetupError, 'architecture'):
+            deps.main('X64')
+        self.assertFalse(self.executed or self.env.exists() or self.path.exists())
+
+    def test_host_mismatch_never_falls_back(self):
+        self.machine = 'arm64'
+        for arch in ('X64', 'ARM', 'unknown'):
+            with self.subTest(arch=arch), self.assertRaises(deps.SetupError):
+                deps.main(arch)
+        self.assertFalse(self.executed or self.env.exists() or self.path.exists())
+
+
 class Workflow(unittest.TestCase):
     def text(self):
         return Path(os.environ.get('CI_SETUP_WORKFLOW_UNDER_TEST', ROOT / '.github/workflows/build.yml')).read_text()
 
-    def test_native_bottle_helper_replaces_intel_unconditional_install(self):
+    def test_native_host_selection_and_verified_transfer(self):
         text = self.text()
-        self.assertIn('runs-on: macos-15\n', text)
-        self.assertNotIn('macos-15-intel', text)
+        self.assertIn('default: macos-15-intel\n', text)
+        self.assertIn("runs-on: ${{ inputs.build_host == 'macos-15' && 'macos-15' || 'macos-15-intel' }}", text)
+        build, verify = text.split('\n  verify:\n')
+        self.assertIn('matrix: &build_variants', build)
+        self.assertIn('matrix: *build_variants', verify)
+        self.assertIn('needs: build', verify)
+        self.assertIn('runs-on: ubuntu-24.04', verify)
+        self.assertEqual(text.count('name: native-input-${{ matrix.build_variant }}'), 2)
+        self.assertIn('collect-release.py native', build)
+        self.assertNotIn('test_collect_release.py', build)
+        self.assertIn('--native-receipt ./packages/native.json', verify)
+        self.assertLess(verify.index('test_collect_release.py'), verify.index('collect-release.py collect'))
+        self.assertLess(verify.index('collect-release.py collect'), verify.index('name: packages-${{ matrix.build_variant }}'))
         self.assertNotIn('brew install ldid dpkg xz', text)
         self.assertIn('run: python3 .github/scripts/prepare-ci-dependencies.py', text)
         self.assertIn('timeout-minutes: 8', text)

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Native Apple Silicon, bottle-only CI dependencies (no source fallback)."""
+"""Native macOS 15 CI tools, pinned Intel binary or Apple Silicon bottles."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -250,7 +251,47 @@ def formula_bin(brew, name):
     return prefix / 'bin'
 
 
-def main():
+INTEL_LDID = ('https://github.com/ProcursusTeam/ldid/releases/download/'
+              'v2.1.5-procursus8/ldid_macosx_x86_64')
+INTEL_SHA256 = 'd15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6'
+
+
+def prepare_intel():
+    # Intel macOS 15 no longer has the required Homebrew bottles. Theos uses
+    # dm.pl + gzip to pack here. The final dpkg-deb checks run on Linux.
+    if (run(['uname', '-s']).stdout.strip() != 'Darwin' or
+            run(['uname', '-m']).stdout.strip() != 'x86_64' or
+            run(['sw_vers', '-productVersion']).stdout.strip().split('.')[0] != '15'):
+        raise SetupError('Requires Intel macOS 15')
+    directory = Path(os.environ['RUNNER_TEMP']) / 'ks999-intel-tools'
+    directory.mkdir(mode=0o700)
+    tool = directory / 'ldid'
+    run(['/usr/bin/curl', '-fsSL', '--proto', '=https', '--proto-redir', '=https',
+         '--max-time', '60', '--retry', '2', '-o', tool, INTEL_LDID])
+    if hashlib.sha256(tool.read_bytes()).hexdigest() != INTEL_SHA256:
+        raise SetupError('Intel ldid SHA-256 mismatch')
+    if run(['xcrun', 'lipo', '-archs', tool]).stdout.split() != ['x86_64']:
+        raise SetupError('Unexpected ldid architecture')
+    tool.chmod(0o755)
+    result = run([tool], check=False, extra_env={'DYLD_PRINT_LIBRARIES': '1'})
+    runtime_check(tool, result)
+    usage = (result.stdout + result.stderr).lower()
+    if 'usage:' not in usage or 'ldid' not in usage:
+        raise SetupError('Unexpected Intel ldid usage output')
+    if not os.access('/usr/bin/gzip', os.X_OK):
+        raise SetupError('System gzip is unavailable')
+    with open(os.environ['GITHUB_PATH'], 'a') as out:
+        print(directory, file=out)
+    with open(os.environ['GITHUB_ENV'], 'a') as out:
+        print('THEOS_PLATFORM_DEB_COMPRESSION_TYPE=gzip', file=out)
+    print(f'Intel macOS 15 ldid sha256={INTEL_SHA256} dm.pl gzip', flush=True)
+
+
+def main(arch='ARM64'):
+    if arch == 'X64':
+        return prepare_intel()
+    if arch != 'ARM64':
+        raise SetupError(f'Unsupported runner architecture: {arch}')
     brew = host()
     # Existing required tools first. Unrelated global openssl links are not inputs.
     missing = [name for name in TOOLS if not usable(name)]
@@ -282,7 +323,7 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        main(os.environ.get('RUNNER_ARCH', 'ARM64'))
     except (SetupError, OSError, subprocess.SubprocessError) as exc:
         print(f'CI dependency preparation failed: {exc}', file=sys.stderr)
         sys.exit(1)

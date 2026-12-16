@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """收集单环境原生构建产物，并在发布前联合校验下载的三环境制品。
 
-collect 需要 macOS/Xcode、dpkg-deb 和实际检出的 Theos 源码。
+native 在 Xcode 构建机记录工具链和 lipo 结果。collect 用 dpkg-deb 验证同一份 DEB，
+可在单台 Mac 执行，也可用同一工作流的原生构建记录在 Linux 上执行。
 verify-all 仅需 Python 3 与 dpkg-deb，不执行构建或发布。
 """
 import argparse
@@ -187,22 +188,64 @@ def asset_hashes(directory):
             if p.is_file() and p.name != "SHA256SUMS" and not p.name.startswith("verification-")}
 
 
-def collect(args):
+def native_check(binary):
+    arches = sorted(command('xcrun', 'lipo', '-archs', binary).split())
+    require(arches == ['arm64', 'arm64e'], 'native lipo architecture mismatch')
+    return arches
+
+
+def native(args):
+    """Bind Xcode's architecture check to the exact file staged by Theos."""
+    deb = single_package(args)
+    binary = args.staging / SCHEMES[args.variant][1] / 'KS999.dylib'
+    require(binary.is_file() and not binary.is_symlink(), 'missing staged dylib')
+    record = dict(source_sha=args.source_sha, version=args.version, variant=args.variant,
+                  deb_sha256=digest(deb.read_bytes()), dylib_sha256=digest(binary.read_bytes()),
+                  native_lipo_architectures=native_check(binary), toolchain=toolchain_evidence(args.theos))
+    with args.output.open('x') as out:
+        json.dump(record, out, sort_keys=True, indent=2)
+    print('Native DEB SHA-256', record['deb_sha256'])
+
+
+def single_package(args):
     require(re.fullmatch(r"[0-9a-f]{40}", args.source_sha), "expected full source commit SHA")
     require(command("git", "rev-parse", "HEAD") == args.source_sha, "source checkout SHA mismatch")
     packages = sorted(args.packages.glob("*.deb"))
     require(len(packages) == 1, "expected exactly one freshly built DEB, found " + str(len(packages)))
-    facts, dylib = inspect_deb(packages[0], args.variant, args.version)
-    evidence = toolchain_evidence(args.theos)
-    with tempfile.TemporaryDirectory(prefix="ks999-lipo-") as work:
-        binary = Path(work) / "KS999.dylib"
-        binary.write_bytes(dylib)
-        arches = command("xcrun", "lipo", "-archs", binary).split()
-        require(sorted(arches) == ["arm64", "arm64e"], "native lipo architecture mismatch")
+    require(packages[0].is_file() and not packages[0].is_symlink(), 'unexpected DEB file type')
+    return packages[0]
+
+
+def verified_native(args, deb, dylib):
+    receipt = getattr(args, 'native_receipt', None)
+    if receipt is None:
+        with tempfile.TemporaryDirectory(prefix='ks999-lipo-') as work:
+            binary = Path(work) / 'KS999.dylib'
+            binary.write_bytes(dylib)
+            return toolchain_evidence(args.theos), native_check(binary)
+    record = json.loads(receipt.read_text())
+    expected = dict(source_sha=args.source_sha, version=args.version, variant=args.variant,
+                    deb_sha256=digest(deb.read_bytes()), dylib_sha256=digest(dylib),
+                    native_lipo_architectures=['arm64', 'arm64e'])
+    for key, value in expected.items():
+        require(record.get(key) == value, 'native handoff mismatch: ' + key)
+    evidence = record['toolchain']
+    require(evidence['theos_commit'] == '958fea4f779943505b15b93c88bb4db8d97b346d' and
+            evidence['sdk_version'] == '16.5' and evidence['xcode'].splitlines()[0] == 'Xcode 16.4',
+            'native toolchain mismatch')
+    require(evidence['scheme_files'] and all(digest(f['text'].encode()) == f['sha256']
+            for f in evidence['scheme_files'].values()), 'invalid native scheme evidence')
+    return evidence, record['native_lipo_architectures']
+
+
+def collect(args):
+    deb = single_package(args)
+    facts, dylib = inspect_deb(deb, args.variant, args.version)
+    evidence, arches = verified_native(args, deb, dylib)
     require(not args.output.exists() or not any(args.output.iterdir()), "output directory must be empty")
     args.output.mkdir(parents=True, exist_ok=True)
     filename = "{}_{}_{}.deb".format(PACKAGE, args.version, facts["architecture"])
-    shutil.copyfile(packages[0], args.output / filename)
+    shutil.copyfile(deb, args.output / filename)
     if args.variant == "rootful":
         # 原样保留包内载荷字节；不重签、不用 lipo 裁剪，也不从 .theos/obj 复制。
         (args.output / "KS999.dylib").write_bytes(dylib)
@@ -266,21 +309,25 @@ def verify_all(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    one = commands.add_parser("collect", help="validate one freshly built native DEB and stage its artifact")
-    one.add_argument("--variant", choices=SCHEMES, required=True)
-    one.add_argument("--packages", type=Path, default=Path("packages"))
-    one.add_argument("--theos", type=Path, default=Path(os.environ.get("THEOS", "theos-roothide")))
-    one.add_argument("--output", type=Path, required=True)
+    handoff = commands.add_parser('native', help='record staged lipo and native Xcode evidence')
+    handoff.add_argument('--staging', type=Path, default=Path('.theos/_'))
+    one = commands.add_parser('collect', help='validate one freshly built native DEB and stage its artifact')
+    one.add_argument('--native-receipt', type=Path)
+    for subparser in (handoff, one):
+        subparser.add_argument('--variant', choices=SCHEMES, required=True)
+        subparser.add_argument('--packages', type=Path, default=Path('packages'))
+        subparser.add_argument('--theos', type=Path, default=Path(os.environ.get('THEOS', 'theos-roothide')))
+        subparser.add_argument('--output', type=Path, required=True)
     all_packages = commands.add_parser("verify-all", help="verify downloaded packages-{variant} directories together")
     all_packages.add_argument("--artifacts", type=Path, required=True)
     all_packages.add_argument("--output", type=Path)
-    for subparser in (one, all_packages):
+    for subparser in (handoff, one, all_packages):
         subparser.add_argument("--version", required=True)
         subparser.add_argument("--source-sha", required=True)
     args = parser.parse_args()
     require(re.fullmatch(r"[0-9][A-Za-z0-9.+:~_-]*", args.version), "invalid package version")
     require(re.fullmatch(r"[0-9a-f]{40}", args.source_sha), "expected full source commit SHA")
-    (collect if args.command == "collect" else verify_all)(args)
+    {'native': native, 'collect': collect, 'verify-all': verify_all}[args.command](args)
 
 
 if __name__ == "__main__":

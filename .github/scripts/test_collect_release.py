@@ -136,6 +136,51 @@ class ArtifactTests(unittest.TestCase):
                 collector.collect(args)
         return argparse.Namespace(artifacts=artifacts, version=VERSION, source_sha=SHA, output=None)
 
+    def test_native_cli_to_linux_collect_and_tamper_detection(self):
+        variant = 'roothide'
+        deb = self.package(variant)
+        receipt = deb.parent / 'native.json'
+        dest = self.root / 'checked'
+        original = collector.command
+        def fake_command(*args):
+            if args[:2] == ('git', 'rev-parse'):
+                return SHA
+            if args[:3] == ('xcrun', 'lipo', '-archs'):
+                return 'arm64e arm64'
+            return original(*args)
+        info = dict(theos_commit='958fea4f779943505b15b93c88bb4db8d97b346d', sdk_version='16.5',
+                    xcode='Xcode 16.4\nBuild fixture', sdk_settings_sha256='c' * 64,
+                    scheme_files={'fixture': {'text': 'test', 'sha256': collector.digest(b'test')}})
+        common = ['--variant', variant, '--source-sha', SHA, '--version', VERSION,
+                  '--packages', str(deb.parent)]
+        stage = self.root / (variant + '-tree')
+        with patch.object(collector, 'command', side_effect=fake_command), \
+                patch.object(collector, 'toolchain_evidence', return_value=info), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with patch('sys.argv', ['collector', 'native', *common, '--staging', str(stage),
+                                    '--output', str(receipt)]):
+                collector.main()
+            with patch('sys.argv', ['collector', 'collect', *common, '--native-receipt', str(receipt),
+                                    '--output', str(dest)]), patch.object(collector, 'native_check',
+                                    side_effect=AssertionError('cannot call Xcode on Linux')):
+                collector.main()
+        self.assertEqual(next(dest.glob('*.deb')).read_bytes(), deb.read_bytes())
+        data = json.loads(receipt.read_text())
+        args = argparse.Namespace(source_sha=SHA, variant=variant, version=VERSION, native_receipt=receipt)
+        dylib = fat_dylib(variant=variant)
+        for field in ('source_sha', 'variant', 'version', 'deb_sha256', 'dylib_sha256',
+                      'native_lipo_architectures'):
+            with self.subTest(field=field):
+                receipt.write_text(json.dumps(dict(data, **{field: 'changed'})))
+                with self.assertRaisesRegex(ValueError, 'native handoff mismatch'):
+                    collector.verified_native(args, deb, dylib)
+        receipt.write_text(json.dumps(data))
+        with self.assertRaisesRegex(ValueError, 'dylib_sha256'):
+            collector.verified_native(args, deb, dylib + b'changed')
+        deb.write_bytes(deb.read_bytes() + b'changed')
+        with self.assertRaisesRegex(ValueError, 'deb_sha256'):
+            collector.verified_native(args, deb, dylib)
+
     def test_collect_and_verify_all(self):
         args = self.collect_three()
         with contextlib.redirect_stdout(io.StringIO()):
