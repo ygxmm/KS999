@@ -7,20 +7,22 @@
 %group KS999StartupMuteEntry
 %hook KS999KwaiStartupMuteManager
 - (id)init {
-    ks999_startupMuteBeginInitialization();
+    KS999StartupMuteInitScope scope;
+    ks999_startupMuteBeginInitialization(&scope, self);
     id result = nil;
     BOOL completed = NO;
     @try {
         result = %orig;
         completed = YES;
     } @finally {
-        ks999_startupMuteEndInitialization(result, completed);
+        ks999_startupMuteEndInitialization(&scope, result, completed);
     }
     return result;
 }
 - (void)setMunualOpen:(BOOL)manual reason:(id)reason {
-    if (manual) ks999_noteStartupMuteManualOpen();
-    %orig(manual, reason);
+    const void *nativeCaller = __builtin_extract_return_addr(__builtin_return_address(0));
+    const BOOL forwarded = ks999_startupMuteManualArgument(self, manual, nativeCaller);
+    %orig(forwarded, reason);
 }
 %end
 %end

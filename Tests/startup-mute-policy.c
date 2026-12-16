@@ -263,6 +263,97 @@ static int testAllBinaryCombinations(void) {
     return 0;
 }
 
+/* Focused native boundary model: only a false->true manual transition unmutes.
+ * It exercises production policy calls, not Objective-C dispatch or full native init.
+ */
+typedef struct {
+    bool manual;
+    bool muted;
+    unsigned calls;
+    unsigned noCalls;
+    unsigned unmuteTransitions;
+    unsigned sameYesCalls;
+} NativeBoundary;
+
+static void simulateNativeManual(NativeBoundary *native, bool manual) {
+    ++native->calls;
+    if (!manual) ++native->noCalls;
+    if (manual && !native->manual) {
+        native->muted = false;
+        ++native->unmuteTransitions;
+    } else if (manual) {
+        ++native->sameYesCalls;
+    }
+    native->manual = manual;
+}
+
+static int testForwardManualNativeInitThenUser(void) {
+    KS999StartupMutePolicy s = {false, false, false, false};
+    NativeBoundary native = {false, true, 0, 0, 0, 0};
+    writes = 0;
+    ks999_startupMuteInitialize(&s, true);
+
+    /* The first proven automatic YES is dispatched once to native as NO. */
+    const bool automatic = ks999_startupMuteForwardManual(&s, true, true);
+    CHECK(!automatic);
+    if (checkState(&s, true, true, false, false)) return 1;
+    simulateNativeManual(&native, automatic);
+    CHECK(native.calls == 1);
+    CHECK(native.noCalls == 1);
+    CHECK(native.muted && !native.manual);
+    CHECK(native.unmuteTransitions == 0);
+
+    /* Native init already left mute=YES: consume with zero extra setMute:YES. */
+    CHECK(!applyClaim(&s, true, native.manual, native.muted));
+    CHECK(writes == 0);
+    if (checkState(&s, true, false, true, false)) return 1;
+    CHECK(!applyClaim(&s, true, false, false));
+    CHECK(writes == 0);
+
+    /* A real later YES must remain YES and must not hit native's same-YES path. */
+    const bool user = ks999_startupMuteForwardManual(&s, true, false);
+    CHECK(user);
+    simulateNativeManual(&native, user);
+    CHECK(native.calls == 2);
+    CHECK(native.manual && !native.muted);
+    CHECK(native.unmuteTransitions == 1);
+    CHECK(native.sameYesCalls == 0);
+    if (checkState(&s, true, false, true, true)) return 1;
+    CHECK(!applyClaim(&s, true, false, false));
+    CHECK(writes == 0);
+    return 0;
+}
+
+static int testForwardManualTakeoverBeforeClaim(void) {
+    KS999StartupMutePolicy s = {false, false, false, false};
+    writes = 0;
+    ks999_startupMuteInitialize(&s, true);
+    CHECK(!ks999_startupMuteForwardManual(&s, true, true));
+    if (checkState(&s, true, true, false, false)) return 1;
+    /* The runtime spends the scope proof; repeated automatic YES is untrusted. */
+    CHECK(ks999_startupMuteForwardManual(&s, true, false));
+    if (checkState(&s, true, false, false, true)) return 1;
+    CHECK(ks999_startupMuteForwardManual(&s, true, true));
+    CHECK(!applyClaim(&s, true, false, false));
+    CHECK(writes == 0);
+    return checkState(&s, true, false, false, true);
+}
+
+static int testOldManualExemptionCannotRestoreUserOpen(void) {
+    NativeBoundary native = {false, true, 0, 0, 0, 0};
+    /* Rejected old path: leave automatic native manual=YES, then remute. */
+    simulateNativeManual(&native, true);
+    CHECK(native.manual && !native.muted);
+    CHECK(native.unmuteTransitions == 1);
+    native.muted = true; /* old post-init setMute:YES, not a production write */
+    simulateNativeManual(&native, true);
+    CHECK(native.manual && native.muted);
+    CHECK(native.sameYesCalls == 1);
+    CHECK(native.unmuteTransitions == 1);
+    /* The positive production test above must instead take false->true. */
+    return 0;
+}
+
 int main(void) {
     if (testNullSafety()) return 1;
     if (testOffThenEnabled()) return 1;
@@ -274,7 +365,9 @@ int main(void) {
     if (testNativeManualAtClaim()) return 1;
     if (testNativeRandomEventSequences()) return 1;
     if (testAllBinaryCombinations()) return 1;
-    printf("startup mute policy C11/C++17 direct production-header tests: %lu checks: pass\n",
-           checks);
+    if (testForwardManualNativeInitThenUser()) return 1;
+    if (testForwardManualTakeoverBeforeClaim()) return 1;
+    if (testOldManualExemptionCannotRestoreUserOpen()) return 1;
+    printf("startup mute policy C11/C++17 direct production-header tests: %lu checks: pass\n", checks);
     return 0;
 }
