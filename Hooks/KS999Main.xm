@@ -20,6 +20,8 @@
 #import "KS999HomeChannelSort.h"
 #import "KS999StartupMute.h"
 
+BOOL ks999_installAutoScrollNextHooks(void);
+
 static dispatch_source_t ks999_imageLoads;
 
 %group KS999SettingsEntry
@@ -201,8 +203,29 @@ static BOOL ks999_installHooks(void) {
     return installedHotEntry && installedSidebar && installedSettings && installedSplash && installedCubeBottomBar && installedViewports && installedFeaturedAds && installedLivePreview && installedFollowDetail && installedQuicksilver;
 }
 
+// The eager ctor probe and image-driven retries share success. The native
+// installer still owns its own installed gate around %init.
+static BOOL ks999_installAutoScrollNextIfNeeded(void) {
+    static BOOL installed;
+    if (!installed) installed = ks999_installAutoScrollNextHooks();
+    return installed;
+}
+
+// One retry owner, with independent completion: auto-next must not gate legacy
+// installation, nor rerun the completed legacy family while its classes lag.
+static BOOL ks999_installPendingHooks(void) {
+    static BOOL installedLegacy;
+    if (!installedLegacy) installedLegacy = ks999_installHooks();
+    BOOL installedAutoScrollNext = ks999_installAutoScrollNextIfNeeded();
+    return installedLegacy && installedAutoScrollNext;
+}
+
 static void ks999_imageAdded(const struct mach_header *header, intptr_t slide) {
-    dispatch_source_merge_data(ks999_imageLoads, 1);
+    // dyld can notify off-main, including after cancellation. All source reads,
+    // merges and retirement stay serialized on main; never merge a stale source.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (ks999_imageLoads) dispatch_source_merge_data(ks999_imageLoads, 1);
+    });
 }
 
 %ctor {
@@ -219,15 +242,23 @@ static void ks999_imageAdded(const struct mach_header *header, intptr_t slide) {
         ks999_installFollowDetailHooks();
         ks999_installQuicksilverHooks();
         ks999_installHotEntryHooks();
+        ks999_installAutoScrollNextIfNeeded();
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (ks999_installHooks()) return;
+        if (ks999_installPendingHooks()) return;
         ks999_imageLoads = dispatch_source_create(DISPATCH_SOURCE_TYPE_DATA_OR, 0, 0,
                                                    dispatch_get_main_queue());
+        if (!ks999_imageLoads) return;
         dispatch_source_set_event_handler(ks999_imageLoads, ^{
-            if (ks999_installHooks()) dispatch_source_cancel(ks999_imageLoads);
+            if (ks999_installPendingHooks()) {
+                dispatch_source_t source = ks999_imageLoads;
+                ks999_imageLoads = nil;
+                if (source) dispatch_source_cancel(source);
+            }
         });
         dispatch_resume(ks999_imageLoads);
+        // Registration replays loaded images as well as future additions, so
+        // images arriving between the first attempt and registration are covered.
         _dyld_register_func_for_add_image(ks999_imageAdded);
     });
 }

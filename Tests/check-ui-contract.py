@@ -1,6 +1,7 @@
 """Source contracts only. Real UIKit rendering/transitions require device validation."""
 from pathlib import Path
 import hashlib, json, plistlib, re, sys, unittest
+from hook_selector_parser import parse_hook_selectors
 
 P = Path(sys.argv.pop(1)) if len(sys.argv) > 1 and not sys.argv[1].startswith('-') else Path(__file__).resolve().parents[1]
 H = (P/'Hooks/KS999Main.xm').read_text()
@@ -30,15 +31,8 @@ class UIContracts(unittest.TestCase):
         self.assertFalse((P/'Headers/KS999RowPolicy.h').exists())
 
     def test_unique_scoped_hooks(self):
-        current=None; hooks=[]
-        hook_files = '\n'.join(path.read_text() for path in sorted((P/'Hooks').glob('*.xm')))
-        for line in hook_files.splitlines():
-            if line.startswith('%hook '): current=line.split()[1]
-            elif line == '%end': current=None
-            elif current and re.match(r'^[+-] \(',line):
-                parts=re.findall(r'([A-Za-z_][A-Za-z0-9_]*):',line)
-                sel=':'.join(parts)+':' if parts else re.search(r'\)\s*(\w+)',line).group(1)
-                hooks.append((current,sel))
+        hooks = [hook for path in sorted((P/'Hooks').glob('*.xm'))
+                 for hook in parse_hook_selectors(path.read_text())]
         expected={('KS999KwaiSettingsHome',s) for s in ('viewDidLoad','viewDidLayoutSubviews','refreshImage')}
         expected |= {('KS999KwaiSplashAdService', selector) for selector in (
             'splashEnableWithLaunchType:', 'hotLaunchTask', 'getSplashInfoTaskWithType:',
@@ -50,6 +44,9 @@ class UIContracts(unittest.TestCase):
         )}
         expected |= {('KSProfileSideBarContentView','setData:'),('KSProfileSideBarViewController','didClickItem:'),('KSProfileSideBarViewController','didSelectActionWithItem:')}
         expected.update({
+            ('KS999KwaiAutoScrollNextComponentManager', 'loadComponents:'),
+            ('KS999KwaiAutoSwitchNextModule', 'updateWithFeed:loopCount:playTime:totalDuration:'),
+            ('KS999KwaiAutoSwitchNextModule', 'enableSwitchNextWithFeed:'),
             ('KS999KwaiStartupMuteManager', 'init'),
             ('KS999KwaiStartupMuteManager', 'setMunualOpen:reason:'),
             ('KS999KwaiStartupMuteManager', 'handleVolumeChangeWith:previousVolume:'),

@@ -37,7 +37,7 @@ CARD_ROWS = ROWS + ("publishTime",)
 
 
 class CommentHideContracts(unittest.TestCase):
-    def test_public_interface_preserves_five_keys_and_adds_time_preferences(self):
+    def test_public_interface_preserves_keys_and_adds_optional_preferences(self):
         keys = dict(re.findall(r'NSString \*const (KS999\w+Key) = @"([^"]+)";', CONFIG))
         self.assertEqual(keys, {
             "KS999SplashAdRemovalKey": "com.ygxmm.ks999.remove_splash_ads",
@@ -50,6 +50,7 @@ class CommentHideContracts(unittest.TestCase):
             "KS999FeaturedVideoDaysKey": "com.ygxmm.ks999.featured_video_days",
             "KS999AdFloatHiddenKey": "com.ygxmm.ks999.hide_ad_float",
             "KS999StartupMuteEnabledKey": "com.ygxmm.ks999.startup_mute",
+            "KS999AutoScrollNextEnabledKey": "com.ygxmm.ks999.auto_scroll_next",
         })
         for declaration in (
             "NSString *const KS999CommentInputHiddenKey;",

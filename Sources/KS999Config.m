@@ -212,6 +212,30 @@ void ks999_setAdFloatHiddenEnabled(BOOL enabled) {
     });
 }
 
+NSString *const KS999AutoScrollNextEnabledKey = @"com.ygxmm.ks999.auto_scroll_next";
+static dispatch_once_t ks999_autoScrollNextPreferenceOnce;
+static atomic_bool ks999_autoScrollNextPreferenceCache;
+
+static void ks999_loadAutoScrollNextPreference(void) {
+    dispatch_once(&ks999_autoScrollNextPreferenceOnce, ^{
+        // Missing preference is off. Reading the setting never writes a default.
+        BOOL enabled = [NSUserDefaults.standardUserDefaults boolForKey:KS999AutoScrollNextEnabledKey];
+        atomic_store(&ks999_autoScrollNextPreferenceCache, enabled);
+    });
+}
+
+BOOL ks999_isAutoScrollNextEnabled(void) {
+    ks999_loadAutoScrollNextPreference();
+    return atomic_load(&ks999_autoScrollNextPreferenceCache);
+}
+
+void ks999_setAutoScrollNextEnabled(BOOL enabled) {
+    ks999_loadAutoScrollNextPreference();
+    // Persist first; publish the matching snapshot only after the write.
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:KS999AutoScrollNextEnabledKey];
+    atomic_store(&ks999_autoScrollNextPreferenceCache, enabled);
+}
+
 NSString *const KS999StartupMuteEnabledKey = @"com.ygxmm.ks999.startup_mute";
 static dispatch_once_t ks999_startupMutePreferenceOnce;
 static atomic_bool ks999_startupMutePreferenceCache;

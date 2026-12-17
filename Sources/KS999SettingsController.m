@@ -145,8 +145,11 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
 @property (nonatomic, strong) KSSettingItemCell *adFloatCell;
 @property (nonatomic, strong) KSSettingItemCell *startupMuteCell;
 @property (nonatomic, strong) KSSettingItem *startupMuteItem;
+@property (nonatomic, strong) KSSettingItemCell *autoScrollNextCell;
+@property (nonatomic, strong) KSSettingItem *autoScrollNextItem;
 @property (nonatomic) CGFloat adFloatHeight;
 @property (nonatomic) CGFloat startupMuteHeight;
+@property (nonatomic) CGFloat autoScrollNextHeight;
 @property (nonatomic) CGFloat splashHeight;
 @property (nonatomic) CGFloat bottomBarHeight;
 @property (nonatomic) CGFloat featuredAdFilterHeight;
@@ -250,6 +253,22 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         startupMuteGroup.axis = UILayoutConstraintAxisVertical;
         [group addArrangedSubview:startupMuteSpacing];
         [group addArrangedSubview:startupMuteGroup];
+    }
+    // Auto-next gets an independent optional card; absence cannot affect legacy settings.
+    if (self.autoScrollNextCell && isfinite(self.autoScrollNextHeight) && self.autoScrollNextHeight > 0) {
+        UIView *autoScrollNextSpacing = [UIView new];
+        [autoScrollNextSpacing.heightAnchor constraintEqualToConstant:16].active = YES;
+        UILabel *autoScrollNextTitle = ks999_makeSettingsGroupTitle(@"自动滑动");
+        UIStackView *autoScrollNextHeading = [[UIStackView alloc] initWithArrangedSubviews:@[autoScrollNextTitle]];
+        autoScrollNextHeading.layoutMarginsRelativeArrangement = YES;
+        autoScrollNextHeading.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(8, 16, 8, 16);
+        self.autoScrollNextCell.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.autoScrollNextCell.heightAnchor constraintEqualToConstant:self.autoScrollNextHeight].active = YES;
+        UIStackView *autoScrollNextGroup = [[UIStackView alloc]
+            initWithArrangedSubviews:@[autoScrollNextHeading, self.autoScrollNextCell]];
+        autoScrollNextGroup.axis = UILayoutConstraintAxisVertical;
+        [group addArrangedSubview:autoScrollNextSpacing];
+        [group addArrangedSubview:autoScrollNextGroup];
     }
     // Independent navigation card: no switch and no change to existing tails.
     if (self.homeChannelRow) {
@@ -506,7 +525,7 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
     if (cell != self.splashCell && cell != self.bottomBarCell &&
         cell != self.featuredAdFilterCell && cell != self.commentInputHiddenCell &&
         cell != self.hotEntryHiddenCell && cell != self.adFloatCell &&
-        cell != self.startupMuteCell) return;
+        cell != self.startupMuteCell && cell != self.autoScrollNextCell) return;
     KSSettingItem *item = cell.baseSettingItem;
     if (!ks999_validNativeSwitchCell(cell, item) || sender != cell.rightSwitch ||
         ![item.settingKey isKindOfClass:NSString.class]) return;
@@ -540,6 +559,11 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
                [item.settingKey isEqualToString:KS999StartupMuteEnabledKey]) {
         item.currentValue = @(sender.isOn);
         ks999_setStartupMuteEnabled(sender.isOn);
+    } else if (cell == self.autoScrollNextCell && sender == self.autoScrollNextCell.rightSwitch &&
+               item == self.autoScrollNextItem &&
+               [item.settingKey isEqualToString:KS999AutoScrollNextEnabledKey]) {
+        item.currentValue = @(sender.isOn);
+        ks999_setAutoScrollNextEnabled(sender.isOn);
     }
 }
 @end
@@ -699,6 +723,39 @@ static BOOL ks999_addOptionalStartupMuteSettings(KS999SettingsController *page) 
     }
 }
 
+static BOOL ks999_addOptionalAutoScrollNextSettings(KS999SettingsController *page) {
+    // Any native factory failure omits only this new preference card.
+    if (!NSThread.isMainThread || !page) return NO;
+    @try {
+        Class itemClass = NSClassFromString(@"KSSettingItem");
+        KSSettingItem *item = ks999_makeNativeSetting(@"自动滑动（自动切换下一条）",
+                                                       KS999AutoScrollNextEnabledKey, YES);
+        if (![item isKindOfClass:itemClass] ||
+            ![item.settingKey isEqualToString:KS999AutoScrollNextEnabledKey]) return NO;
+        item.image = ks999_systemIcon(@"forward.end.fill");
+        item.currentValue = @(ks999_isAutoScrollNextEnabled());
+        item.firstInCard = YES;
+        item.lastInCard = YES;
+        item.cardShowsSeparator = NO;
+        KSSettingItemCell *cell = ks999_makeNativeSettingCell(item, nil);
+        if (!ks999_validNativeSwitchCell(cell, item)) return NO;
+        CGFloat height = [cell.class cellHeightWithItem:item];
+        if (!isfinite(height) || height <= 0) return NO;
+
+        cell.delegate = page;
+        cell.accessibilityIdentifier = KS999AutoScrollNextEnabledKey;
+        cell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.auto-scroll-next-switch";
+        cell.rightSwitch.accessibilityLabel = item.title;
+        cell.rightSwitch.accessibilityHint = @"使用快手原生自动切换下一条；不通过定时模拟滑动。";
+        page.autoScrollNextItem = item;
+        page.autoScrollNextCell = cell;
+        page.autoScrollNextHeight = height;
+        return YES;
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+
 static BOOL ks999_addOptionalPublishTimeSettings(KS999SettingsController *page) {
     // ABI/factory failure only omits the navigation row, never the legacy five.
     if (!NSThread.isMainThread || !ks999_publishTimeNativeABI()) return NO;
@@ -793,6 +850,7 @@ void ks999_openSettings(UIResponder *source) {
     KS999SettingsController *page = [KS999SettingsController new];
     ks999_addOptionalAdFloatSettings(page); // A failed optional row cannot abort the old page.
     ks999_addOptionalStartupMuteSettings(page); // Failure omits only the new startup-mute card.
+    ks999_addOptionalAutoScrollNextSettings(page); // Failure omits only the new auto-next card.
     ks999_addOptionalHomeChannelSettings(page); // Failure omits only the new navigation row.
     ks999_addOptionalFeaturedVideoLimitSettings(page); // Failure omits only the new limit card.
     BOOL hasPublishTimeSettings = ks999_addOptionalPublishTimeSettings(page);
