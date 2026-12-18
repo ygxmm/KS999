@@ -44,6 +44,9 @@ class UIContracts(unittest.TestCase):
         )}
         expected |= {('KSProfileSideBarContentView','setData:'),('KSProfileSideBarViewController','didClickItem:'),('KSProfileSideBarViewController','didSelectActionWithItem:')}
         expected.update({
+            ('KS999KwaiSpeedTip', 'setBackgroundColor:'),
+            ('KS999KwaiSpeedTip', 'showTipViewIn:onlyTextTip:playBackRate:isCartoon:isGallery:isAd:tipType:'),
+            ('KS999KwaiSpeedTip', 'didMoveToWindow'),
             ('KS999KwaiAutoScrollNextComponentManager', 'loadComponents:'),
             ('KS999KwaiAutoSwitchNextModule', 'updateWithFeed:loopCount:playTime:totalDuration:'),
             ('KS999KwaiAutoSwitchNextModule', 'enableSwitchNextWithFeed:'),

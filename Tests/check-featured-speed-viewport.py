@@ -93,7 +93,10 @@ class SpeedViewportContracts(unittest.TestCase):
         self.assertIn("(f.cleanScreenMode && !f.longPressSpeed)", POLICY)
 
     def test_no_new_ui_hook_or_backdrop_writer(self):
-        self.assertNotIn("%hook KS999KwaiSpeed", HOOKS)
+        # v51 itself added no UI hook. A later, separately reviewed increment may
+        # hook exactly one private tip class; the viewport/media classes stay unhooked.
+        self.assertEqual(re.findall(r"%hook\s+(KS999KwaiSpeed\w*)", HOOKS),
+                         ["KS999KwaiSpeedTip"])
         self.assertNotIn("setHidden:", V)
         self.assertNotIn("backgroundColor =", V)
         self.assertNotIn("setIsBeginLongPressSpeed", V)

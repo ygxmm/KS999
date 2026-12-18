@@ -5,6 +5,44 @@
 #import "KS999FollowDetail.h"
 #import "KS999FeaturedCommentBackdrop.h"
 #import "KS999HomeChannelRuntime.h"
+#import "KS999SpeedTipBackground.h"
+
+%group KS999SpeedTipBackground
+%hook KS999KwaiSpeedTip
+- (void)setBackgroundColor:(UIColor *)color {
+    UIColor *replacement = color;
+    BOOL redirect = NO;
+    @try { redirect = ks999_speedTipPrepareNativeBackground(self, color, &replacement); }
+    @catch (__unused NSException *exception) { redirect = NO; }
+    @try { %orig(redirect ? replacement : color); }
+    @finally {
+        if (redirect) {
+            @try { ks999_speedTipDidRedirectNativeBackground(self); }
+            @catch (__unused NSException *exception) {}
+        }
+    }
+}
+- (void)showTipViewIn:(UIView *)host onlyTextTip:(id)onlyTextTip playBackRate:(double)playBackRate
+           isCartoon:(BOOL)isCartoon isGallery:(BOOL)isGallery isAd:(BOOL)isAd tipType:(unsigned long long)tipType {
+    BOOL began = NO, nativeCompleted = NO;
+    @try { began = ks999_speedTipBeginShow(self, host); }
+    @catch (__unused NSException *exception) { began = NO; }
+    @try {
+        %orig(host, onlyTextTip, playBackRate, isCartoon, isGallery, isAd, tipType);
+        nativeCompleted = YES;
+    } @finally {
+        if (began) {
+            @try { ks999_speedTipFinishShow(self, host, began, nativeCompleted); }
+            @catch (__unused NSException *exception) {}
+        }
+    }
+}
+- (void)didMoveToWindow {
+    %orig;
+    @try { ks999_speedTipDidMoveToWindow(self); } @catch (__unused NSException *exception) {}
+}
+%end
+%end
 
 static void ks999_requestViewportForScroll(UIScrollView *scroll) {
     for (UIResponder *r = scroll.nextResponder; r; r = r.nextResponder) {
@@ -198,6 +236,25 @@ static BOOL ks999_featuredCommentSetter(Method method) {
     return strcmp(type, @encode(BOOL)) == 0;
 }
 
+static BOOL ks999_speedTipMethodABI(Class cls, SEL selector, const char *encoding) {
+    Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
+    return method && !strcmp(method_getTypeEncoding(method), encoding);
+}
+
+BOOL ks999_installSpeedTipBackgroundHooks(void) {
+    static BOOL installed;
+    if (installed) return YES;
+    Class tip = objc_lookUpClass("KSTabbarPhotoPressControlSpeedTipView");
+    if (!tip || !ks999_speedTipMethodABI(tip, @selector(setBackgroundColor:), "v24@0:8@16") ||
+        !ks999_speedTipMethodABI(tip,
+            @selector(showTipViewIn:onlyTextTip:playBackRate:isCartoon:isGallery:isAd:tipType:),
+            "v60@0:8@16@24d32B40B44B48Q52") ||
+        !ks999_speedTipMethodABI(tip, @selector(didMoveToWindow), "v16@0:8")) return NO;
+    %init(KS999SpeedTipBackground, KS999KwaiSpeedTip = tip);
+    installed = YES;
+    return YES;
+}
+
 BOOL ks999_installViewportHooks(void) {
     static BOOL featuredComment;
     if (!featuredComment) {
@@ -302,5 +359,6 @@ BOOL ks999_installViewportHooks(void) {
             featuredMedia = YES;
         }
     }
+    (void)ks999_installSpeedTipBackgroundHooks(); // Independent optional capability; not part of the legacy gate.
     return cube && root && friends && mall && nearby && life && feed && controls && adControls && featuredMedia;
 }
