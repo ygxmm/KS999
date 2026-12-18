@@ -6,6 +6,24 @@
 #import "KS999FeaturedCommentBackdrop.h"
 #import "KS999HomeChannelRuntime.h"
 #import "KS999SpeedTipBackground.h"
+#import "KS999VideoBackdrop.h"
+
+%group KS999VideoBackdrop
+%hook KS999KwaiVideoBackdrop
+- (void)setHidden:(BOOL)hidden {
+    BOOL applied = NO;
+    @try { applied = ks999_videoBackdropPrepare(self, hidden); }
+    @catch (__unused NSException *exception) { applied = NO; }
+    @try { %orig(hidden); }
+    @finally {
+        if (applied) {
+            @try { ks999_videoBackdropDidApply(self); }
+            @catch (__unused NSException *exception) {}
+        }
+    }
+}
+%end
+%end
 
 %group KS999SpeedTipBackground
 %hook KS999KwaiSpeedTip
@@ -241,6 +259,17 @@ static BOOL ks999_speedTipMethodABI(Class cls, SEL selector, const char *encodin
     return method && !strcmp(method_getTypeEncoding(method), encoding);
 }
 
+BOOL ks999_installVideoBackdropHooks(void) {
+    static BOOL installed;
+    if (installed) return YES;
+    Class cls = objc_lookUpClass("KSCommentFakeInputViewContainer");
+    Method method = cls ? class_getInstanceMethod(cls, @selector(setHidden:)) : NULL;
+    if (!method || strcmp(method_getTypeEncoding(method), "v20@0:8B16")) return NO;
+    %init(KS999VideoBackdrop, KS999KwaiVideoBackdrop = cls);
+    installed = YES;
+    return YES;
+}
+
 BOOL ks999_installSpeedTipBackgroundHooks(void) {
     static BOOL installed;
     if (installed) return YES;
@@ -360,5 +389,6 @@ BOOL ks999_installViewportHooks(void) {
         }
     }
     (void)ks999_installSpeedTipBackgroundHooks(); // Independent optional capability; not part of the legacy gate.
+    (void)ks999_installVideoBackdropHooks(); // Same independent optional gate.
     return cube && root && friends && mall && nearby && life && feed && controls && adControls && featuredMedia;
 }

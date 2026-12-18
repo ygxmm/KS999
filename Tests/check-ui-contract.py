@@ -44,6 +44,7 @@ class UIContracts(unittest.TestCase):
         )}
         expected |= {('KSProfileSideBarContentView','setData:'),('KSProfileSideBarViewController','didClickItem:'),('KSProfileSideBarViewController','didSelectActionWithItem:')}
         expected.update({
+            ('KS999KwaiVideoBackdrop', 'setHidden:'),
             ('KS999KwaiSpeedTip', 'setBackgroundColor:'),
             ('KS999KwaiSpeedTip', 'showTipViewIn:onlyTextTip:playBackRate:isCartoon:isGallery:isAd:tipType:'),
             ('KS999KwaiSpeedTip', 'didMoveToWindow'),
