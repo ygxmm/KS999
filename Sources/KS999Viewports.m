@@ -8,6 +8,7 @@
 #import "KS999LivePreviewPolicy.h"
 #import <objc/runtime.h>
 #import <QuartzCore/QuartzCore.h>
+#import <string.h>
 
 static char ks999_viewportKey;
 static char ks999_mallViewportKey;
@@ -50,6 +51,11 @@ static CGFloat ks999_playerFullHeight;
 @property (nonatomic) CGSize appliedSize;
 @property (nonatomic) BOOL restoredConfig;
 @property (nonatomic, strong) NSHashTable<UIViewController *> *adDetails;
+// Weak identity snapshot used only to borrow an already-applied full lease while
+// the native bar is hidden for long-press speed playback.
+@property (nonatomic, strong) KS999FeaturedCommentBinding *speedAnchor;
+@property (nonatomic, weak) id speedItem;
+@property (nonatomic) unsigned long long speedIndex;
 @end
 @implementation KS999FeedViewport
 @end
@@ -95,6 +101,14 @@ static CGFloat ks999_playerFullHeight;
 @end
 @implementation KS999ViewportState
 @end
+
+static BOOL ks999_legacyFeedReady(KS999KwaiSlideBrowse *owner, UIScrollView *table, KS999KwaiSlideLayout *config);
+static BOOL ks999_videoZooming(UIViewController *detail);
+static KS999ViewportSize ks999_policySize(CGSize size);
+static KS999FeaturedCommentBinding *ks999_resolveFeaturedFeedBinding(
+    KS999FeedViewport *record, id *itemOut, unsigned long long *indexOut);
+static BOOL ks999_featuredSpeedViewportCanHoldForHost(
+    KS999ViewportState *state, KS999FeedViewport *record, UIView *host);
 
 static BOOL ks999_isClass(id obj, const char *name) {
     Class cls = objc_lookUpClass(name);
@@ -498,8 +512,9 @@ static KS999FeedViewport *ks999_expandedFeedForHost(UIView *host) {
     KS999FeaturedCommentViewportClose *close = state.commentClose;
     const CGRect strip = ks999_activeStrip(bar);
     if (CGRectIsNull(strip)) {
-        return close.record == record && close.binding.host == host && ks999_commentCloseFits(state, close, KS999CommentExpanded)
-            ? record : nil;
+        if (close.record == record && close.binding.host == host &&
+            ks999_commentCloseFits(state, close, KS999CommentExpanded)) return record;
+        return ks999_featuredSpeedViewportCanHoldForHost(state, record, host) ? record : nil;
     }
     if (ks999_selectedViewport(bar.rootVC, bar.window, strip) != owner ||
         !ks999_near(record.appliedSize.height - record.nativeSize.height, CGRectGetHeight(strip))) return nil;
@@ -706,7 +721,236 @@ static BOOL ks999_legacyFeedReady(KS999KwaiSlideBrowse *owner, UIScrollView *tab
         !config.padSolidBottomBar && !table.tracking && !table.dragging && !table.decelerating;
 }
 
-// 卡片可能晚挂载；在本次布局提交前复用原视口写入者，不另存卡片引用。
+static BOOL ks999_longPressSpeedState(id detail, BOOL *available) {
+    if (available) *available = NO;
+    if (!detail) return NO;
+    Method method = class_getInstanceMethod(object_getClass(detail), @selector(kmpIsBeginLongPressSpeed));
+    if (!method || method_getNumberOfArguments(method) != 2 ||
+        strcmp(method_getTypeEncoding(method), "B16@0:8")) return NO;
+    if (available) *available = YES;
+    return [(KS999KwaiFeaturedDetail *)detail kmpIsBeginLongPressSpeed];
+}
+
+// Resolve the current featured card without changing layout. Every returned
+// field is a physical/logical identity used by both anchor capture and borrow.
+static KS999FeaturedCommentBinding *ks999_resolveFeaturedFeedBinding(
+    KS999FeedViewport *record, id *itemOut, unsigned long long *indexOut) {
+    if (itemOut) *itemOut = nil;
+    if (indexOut) *indexOut = 0;
+    if (!record || record.restoredConfig) return nil;
+    KS999KwaiSlideBrowse *owner = record.owner;
+    KS999KwaiCubeBottomBar *bar = record.bar;
+    KS999KwaiSlideLayout *config = record.config;
+    KS999KwaiFeaturedTable *table = (KS999KwaiFeaturedTable *)record.table;
+    KS999KwaiCubeRoot *root = bar.rootVC;
+    UIView *rootView = root.viewIfLoaded;
+    UIView *page = owner.viewIfLoaded;
+    UIWindow *window = bar.window;
+    if (!ks999_isClass(owner, "KSGRTabBarFeaturedBrowseViewController") ||
+        !ks999_matchesPage(owner, 5, @"feature") || !ks999_isClass(bar, "KSCubeRFBottomBarView") ||
+        !root || !ks999_isClass(root, "KSCubeRootViewController") || root.boxBarView != bar ||
+        !ks999_isClass(table, "KSGRBrowseTableView") || !ks999_isClass(config, "KSSlideBrowseLayoutConfig") ||
+        !window || bar.window != window || !rootView || rootView.window != window ||
+        !page || page.window != window || !bar.superview || ![bar isDescendantOfView:rootView] ||
+        ![page isDescendantOfView:rootView] || !ks999_visibleView(page, window) ||
+        !ks999_visibleView(record.speedAnchor ? record.speedAnchor.barParent : bar.superview, window) ||
+        root.selectedVC != owner || owner.tableView != table || table.window != window ||
+        ![table isDescendantOfView:page] || owner.layoutConfig != config ||
+        objc_getAssociatedObject(table, &ks999_feedViewportKey) != record ||
+        ![table respondsToSelector:@selector(currentIndex)] ||
+        ![table respondsToSelector:@selector(cellsOnTableView)]) return nil;
+
+    const unsigned long long index = table.currentIndex;
+    KS999KwaiFeaturedCell *cell = nil;
+    NSArray *cells = [table cellsOnTableView];
+    if (![cells isKindOfClass:NSArray.class]) return nil;
+    for (KS999KwaiFeaturedCell *candidate in cells) {
+        if (!ks999_isClass(candidate, "KSTBrowseTableViewCell") || candidate.superview != table ||
+            candidate.index != index) continue;
+        if (cell) return nil;
+        cell = candidate;
+    }
+    if (!cell || ![cell respondsToSelector:@selector(grootViewItem)]) return nil;
+    KS999KwaiFeaturedItem *item = cell.grootViewItem;
+    if (!ks999_isClass(item, "KSGRTabBarFeedDetailViewItem") ||
+        ![item respondsToSelector:@selector(viewController)] || item.layoutConfig != config ||
+        item.viewController == nil) return nil;
+    KS999KwaiFeaturedDetail *detail = (KS999KwaiFeaturedDetail *)item.viewController;
+    UIView *host = detail.viewIfLoaded;
+    if (!ks999_isClass(detail, "KSTabBarNewSlideFeedViewController") ||
+        detail.parentViewController != owner || detail.layoutConfig != config ||
+        !host || !ks999_isClass(host, "KSSlideEventInterceptView") || host.superview != cell ||
+        host.nextResponder != detail || host.window != window || !ks999_visibleView(host, window) ||
+        !CGAffineTransformIsIdentity(host.transform) ||
+        ![detail respondsToSelector:@selector(photoComponent)] ||
+        ![detail respondsToSelector:@selector(viewModel)] ||
+        ![detail respondsToSelector:@selector(updatingContentLayout)] ||
+        ![detail respondsToSelector:@selector(isInZoomInCleanScreenMode)] ||
+        ![detail respondsToSelector:@selector(isInCommentVideoZoomingMode)] ||
+        ![detail respondsToSelector:@selector(isVideoZoomingModeUsed)]) return nil;
+
+    KS999KwaiPhotoComponent *photo = detail.photoComponent;
+    id model = [(KS999KwaiFollowDetail *)detail viewModel];
+    KS999KwaiVideoFeed *feed = photo.feed;
+    UIView *media = photo.view;
+    if (!ks999_isClass(photo, "KSTabBarFeedPhotoComponent") ||
+        photo.feedDetailViewController != detail || !model || !feed || !media ||
+        !ks999_isClass(model, "KSFeedViewModel") || !ks999_isClass(feed, "KSFeed") ||
+        ![model respondsToSelector:@selector(feed)] || [model feed] != feed ||
+        ![feed respondsToSelector:@selector(isVideo)] || !feed.isVideo ||
+        ![feed respondsToSelector:@selector(isImage)] || feed.isImage ||
+        ![feed respondsToSelector:@selector(isLivePhoto)] || feed.isLivePhoto ||
+        ![feed respondsToSelector:@selector(isPanoramicVideo)] || feed.isPanoramicVideo ||
+        ![feed respondsToSelector:@selector(kIsAd)] || [feed kIsAd] ||
+        media.superview != host || media.window != window ||
+        !CGAffineTransformIsIdentity(media.transform)) return nil;
+
+    if (itemOut) *itemOut = item;
+    if (indexOut) *indexOut = index;
+    KS999FeaturedCommentBinding *binding = [KS999FeaturedCommentBinding new];
+    binding.detail = (id)detail;
+    binding.selected = owner;
+    binding.root = root;
+    binding.bar = bar;
+    binding.barParent = bar.superview;
+    binding.rootView = rootView;
+    binding.page = page;
+    binding.parent = page.superview;
+    binding.host = host;
+    binding.hostParent = host.superview;
+    binding.media = media;
+    binding.table = table;
+    binding.cell = cell;
+    binding.photo = photo;
+    binding.config = config;
+    binding.model = model;
+    binding.feed = feed;
+    binding.window = window;
+    return binding;
+}
+
+
+static BOOL ks999_speedSameBinding(KS999FeaturedCommentBinding *a, KS999FeaturedCommentBinding *b) {
+    return a && b && a.detail == b.detail && a.selected == b.selected && a.root == b.root &&
+        a.rootView == b.rootView && a.bar == b.bar && a.barParent == b.barParent &&
+        a.page == b.page && a.parent == b.parent && a.host == b.host &&
+        a.hostParent == b.hostParent && a.media == b.media && a.table == b.table &&
+        a.cell == b.cell && a.photo == b.photo && a.config == b.config &&
+        a.model == b.model && a.feed == b.feed && a.window == b.window;
+}
+
+static void ks999_clearSpeedAnchor(KS999FeedViewport *record) {
+    record.speedAnchor = nil;
+    record.speedItem = nil;
+    record.speedIndex = 0;
+}
+
+static BOOL ks999_featuredSpeedViewportLeaseEligibleForRecord(
+    KS999ViewportState *state, KS999FeedViewport *record, KS999FeaturedCommentBinding *current,
+    id item, unsigned long long index, BOOL hiddenBar) {
+    if (!state || !record || !current || !item || !record.bar || !record.owner ||
+        !record.table || !record.config) return NO;
+    KS999FeaturedCommentBinding *anchor = record.speedAnchor;
+    const BOOL sameBinding = !hiddenBar || ks999_speedSameBinding(anchor, current);
+    BOOL getterAvailable = NO;
+    const BOOL longPressSpeed = ks999_longPressSpeedState(current.detail, &getterAvailable);
+    KS999KwaiFeaturedDetail *detail = (KS999KwaiFeaturedDetail *)current.detail;
+    KS999KwaiFollowDetail *followDetail = (KS999KwaiFollowDetail *)current.detail;
+    KS999KwaiVideoFeed *feed = (KS999KwaiVideoFeed *)current.feed;
+    KS999ViewportSize nativeSize = ks999_policySize(record.nativeSize);
+    KS999ViewportSize fullSize = ks999_policySize(record.appliedSize);
+    KS999FeaturedSpeedViewportFacts facts = {0};
+    facts.enabled = ks999_isBottomBarTransparentEnabled();
+    facts.barHidden = hiddenBar;
+    facts.longPressSpeed = longPressSpeed;
+    facts.speedGetterAvailable = getterAvailable;
+    facts.hasLease = state.feeds && [state.feeds objectForKey:record.owner] == record;
+    facts.restored = record.restoredConfig;
+    facts.sameBar = current.bar == record.bar && sameBinding && (!hiddenBar || (anchor && anchor.bar == current.bar));
+    facts.sameOwner = current.selected == record.owner &&
+        (!hiddenBar || (anchor && anchor.selected == current.selected));
+    facts.sameTable = current.table == record.table && (!hiddenBar || (anchor && anchor.table == current.table));
+    facts.sameConfig = current.config == record.config && (!hiddenBar || (anchor && anchor.config == current.config));
+    facts.tableAssociation = objc_getAssociatedObject(record.table, &ks999_feedViewportKey) == record;
+    facts.tableUntransformed = CGAffineTransformIsIdentity(record.table.transform);
+    facts.selectedOwner = current.root && current.root.selectedVC == record.owner;
+    facts.sameWindow = current.window && current.window == record.bar.window &&
+        current.page.window == current.window && current.rootView.window == current.window &&
+        (!hiddenBar || (anchor && anchor.window == current.window));
+    facts.sameParents = current.barParent == record.bar.superview && current.parent == current.page.superview &&
+        current.hostParent == current.cell && (!hiddenBar ||
+        (anchor && anchor.barParent == current.barParent && anchor.parent == current.parent &&
+         anchor.hostParent == current.hostParent));
+    facts.sameItem = !hiddenBar || (anchor && record.speedItem == item);
+    facts.sameModel = current.model && (!hiddenBar || (anchor && anchor.model == current.model));
+    facts.sameFeed = current.feed && (!hiddenBar || (anchor && anchor.feed == current.feed));
+    facts.sameCell = current.cell && (!hiddenBar || (anchor && anchor.cell == current.cell));
+    facts.sameDetail = current.detail && (!hiddenBar || (anchor && anchor.detail == current.detail));
+    facts.sameHost = current.host && (!hiddenBar || (anchor && anchor.host == current.host));
+    facts.sameIndex = !hiddenBar || (anchor && record.speedIndex == index);
+    facts.sameBarHeight = isfinite(record.appliedSize.height) && isfinite(record.nativeSize.height) &&
+        isfinite(record.config.bottomTabBarHeight) &&
+        fabs((record.appliedSize.height - record.nativeSize.height) - record.config.bottomTabBarHeight) <= 1e-6;
+    facts.cleanScreenMode = detail.isInZoomInCleanScreenMode;
+    facts.ordinaryDetail = [detail respondsToSelector:@selector(updatingContentLayout)] &&
+        [detail respondsToSelector:@selector(isInZoomInCleanScreenMode)] &&
+        [detail respondsToSelector:@selector(isInCommentVideoZoomingMode)] &&
+        !detail.updatingContentLayout &&
+        !followDetail.isInCommentVideoZoomingMode && !ks999_videoZooming(detail);
+    facts.video = [feed respondsToSelector:@selector(isVideo)] && feed.isVideo;
+    facts.notImage = [feed respondsToSelector:@selector(isImage)] && !feed.isImage &&
+        [feed respondsToSelector:@selector(isLivePhoto)] && !feed.isLivePhoto;
+    facts.notAd = [feed respondsToSelector:@selector(kIsAd)] && ![feed kIsAd];
+    facts.nativeSize = nativeSize;
+    facts.fullSize = fullSize;
+    facts.configuredSize = ks999_policySize(record.config.browseVCSize);
+    facts.tableSize = ks999_policySize(record.table.bounds.size);
+    facts.hostSize = ks999_policySize(current.host.bounds.size);
+    facts.barHeight = record.config.bottomTabBarHeight;
+    return ks999_featuredSpeedViewportLeaseEligible(facts);
+}
+
+static BOOL ks999_bindFeaturedSpeedAnchor(KS999ViewportState *state, KS999FeedViewport *record) {
+    if (!state || !record || record.bar.hidden || state.commentClose) {
+        ks999_clearSpeedAnchor(record);
+        return NO;
+    }
+    id item = nil;
+    unsigned long long index = 0;
+    KS999FeaturedCommentBinding *current = ks999_resolveFeaturedFeedBinding(record, &item, &index);
+    if (!ks999_featuredSpeedViewportLeaseEligibleForRecord(state, record, current, item, index, NO)) {
+        // The getter can turn true one callback before the native bar hides.
+        // Preserve only the already-matching anchor; do not capture a new one.
+        if (current && record.speedAnchor && item == record.speedItem && index == record.speedIndex &&
+            ks999_featuredSpeedViewportLeaseEligibleForRecord(state, record, current, item, index, YES)) return YES;
+        ks999_clearSpeedAnchor(record);
+        return NO;
+    }
+    record.speedAnchor = current;
+    record.speedItem = item;
+    record.speedIndex = index;
+    return YES;
+}
+
+static BOOL ks999_featuredSpeedViewportCanHoldForHost(
+    KS999ViewportState *state, KS999FeedViewport *record, UIView *host) {
+    if (!state || !record || !host || !record.speedAnchor || state.commentClose || !record.bar.hidden ||
+        record.speedAnchor.host != host) return NO;
+    id item = nil;
+    unsigned long long index = 0;
+    KS999FeaturedCommentBinding *current = ks999_resolveFeaturedFeedBinding(record, &item, &index);
+    return current && current.host == host &&
+        ks999_featuredSpeedViewportLeaseEligibleForRecord(state, record, current, item, index, YES);
+}
+
+// Card identity is bound only after a visible, ordinary full lease is already
+// applied. Hidden speed playback can borrow it but cannot create or resize one.
+static void ks999_updateFeaturedSpeedAnchor(KS999ViewportState *state, KS999KwaiSlideBrowse *owner) {
+    if (!state || !owner) return;
+    KS999FeedViewport *record = [state.feeds objectForKey:owner];
+    if (!record) return;
+    ks999_bindFeaturedSpeedAnchor(state, record);
+}
 void ks999_requestFeaturedMediaUpdate(UIViewController *detail) {
     ks999_updateFollowDetail(detail);
     ks999_finishFeaturedViewportLayout(detail);
@@ -870,9 +1114,10 @@ static void ks999_restoreFeed(KS999ViewportState *state, KS999KwaiSlideBrowse *o
     KS999FeedViewport *record = [state.feeds objectForKey:owner];
     KS999FeaturedCommentViewportClose *close = state.commentClose.record == record ? state.commentClose : nil;
     if (close) state.commentClose = nil;
+    if (!record) return;
+    ks999_clearSpeedAnchor(record);
     KS999KwaiSlideLayout *config = record.config;
     UIScrollView *table = record.table;
-    if (!record) return;
     const BOOL ownsConfigSize = config && !record.restoredConfig && CGSizeEqualToSize(config.browseVCSize, record.appliedSize);
     KS999KwaiSlideLayout *current = owner.layoutConfig;
     CGSize target = current ? current.browseVCSize : CGSizeZero;
@@ -985,6 +1230,21 @@ static void ks999_updateViewport(KS999KwaiCubeBottomBar *bar, KS999ViewportState
         const BOOL holdingClose = CGRectIsNull(strip) && bar.hidden &&
             ks999_commentCloseFits(state, close, KS999CommentExpanded);
         if (holdingClose) { strip = close.strip; owner = close.binding.selected; }
+
+        // A hidden bar is never globally authorized. Only the same current card
+        // may borrow its already-applied full lease while speed is active.
+        BOOL holdingSpeed = NO;
+        if (!holdingClose && CGRectIsNull(strip) && bar.hidden &&
+            ks999_isBottomBarTransparentEnabled() && state.feeds) {
+            KS999KwaiSlideBrowse *selected = [bar.rootVC respondsToSelector:@selector(selectedVC)]
+                ? (KS999KwaiSlideBrowse *)bar.rootVC.selectedVC : nil;
+            KS999FeedViewport *candidate = selected ? [state.feeds objectForKey:selected] : nil;
+            UIView *host = candidate.speedAnchor.host;
+            if (candidate && host && ks999_featuredSpeedViewportCanHoldForHost(state, candidate, host)) {
+                holdingSpeed = YES;
+                owner = candidate.owner;
+            }
+        }
         const BOOL mall = ks999_isClass(owner, "KSMerchantMallContainerViewController");
         const BOOL feed = ks999_isClass(owner, "KSGRTabBarBrowseViewController");
         if (!owner || state.listOwner != owner) {
@@ -998,8 +1258,10 @@ static void ks999_updateViewport(KS999KwaiCubeBottomBar *bar, KS999ViewportState
         }
         if (!holdingClose && state.commentClose == close) state.commentClose = nil;
         if (mall) ks999_applyMall(state, owner, bar.window, strip);
-        else if (feed) ks999_applyFeed(state, (KS999KwaiSlideBrowse *)owner, bar.window, strip);
-        else if (owner) ks999_applyList(state, owner, bar.window, strip);
+        else if (feed && !holdingSpeed) ks999_applyFeed(state, (KS999KwaiSlideBrowse *)owner, bar.window, strip);
+        else if (owner && !holdingSpeed) ks999_applyList(state, owner, bar.window, strip);
+        if (feed && !holdingClose && !holdingSpeed && !CGRectIsNull(strip))
+            ks999_updateFeaturedSpeedAnchor(state, (KS999KwaiSlideBrowse *)owner);
         ks999_reconcileFeaturedMedia(bar);
         ks999_refreshLivePreviewControls();
     } @finally {

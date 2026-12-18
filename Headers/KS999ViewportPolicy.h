@@ -29,6 +29,74 @@ static inline bool ks999_featuredCommentViewportFits(KS999ViewportSize nativeSiz
         table.height == nativeSize.height && host.height == nativeSize.height;
 }
 
+// Feed speed hold/rebind gate. The visible-bar call binds a weak current-card
+// anchor (barHidden=false, longPressSpeed=false); the hidden-bar call may only
+// borrow that same full lease after the ABI-checked speed getter is true.
+typedef struct {
+    bool enabled;
+    bool barHidden;
+    bool longPressSpeed;
+    bool cleanScreenMode;
+    bool speedGetterAvailable;
+    bool hasLease;
+    bool restored;
+    bool sameBar;
+    bool sameOwner;
+    bool sameTable;
+    bool sameConfig;
+    bool tableAssociation;
+    bool tableUntransformed;
+    bool selectedOwner;
+    bool sameWindow;
+    bool sameParents;
+    bool sameItem;
+    bool sameModel;
+    bool sameFeed;
+    bool sameCell;
+    bool sameDetail;
+    bool sameHost;
+    bool sameIndex;
+    bool sameBarHeight;
+    bool ordinaryDetail;
+    bool video;
+    bool notImage;
+    bool notAd;
+    KS999ViewportSize nativeSize;
+    KS999ViewportSize fullSize;
+    KS999ViewportSize configuredSize;
+    KS999ViewportSize tableSize;
+    KS999ViewportSize hostSize;
+    double barHeight;
+} KS999FeaturedSpeedViewportFacts;
+
+static inline bool ks999_featuredSpeedViewportLeaseEligible(KS999FeaturedSpeedViewportFacts f) {
+    // Speed may legitimately enter native clean-screen. Pure clean-screen
+    // cannot capture a new anchor or borrow an existing full-height lease.
+    if (!f.enabled || !f.speedGetterAvailable || f.barHidden != f.longPressSpeed ||
+        (f.cleanScreenMode && !f.longPressSpeed) ||
+        !f.hasLease || f.restored || !f.sameBar || !f.sameOwner || !f.sameTable ||
+        !f.sameConfig || !f.tableAssociation || !f.tableUntransformed || !f.selectedOwner || !f.sameWindow ||
+        !f.sameParents || !f.sameItem || !f.sameModel || !f.sameFeed || !f.sameCell ||
+        !f.sameDetail || !f.sameHost || !f.sameIndex || !f.sameBarHeight ||
+        !f.ordinaryDetail || !f.video || !f.notImage || !f.notAd) return false;
+    if (!isfinite(f.nativeSize.width) || !isfinite(f.nativeSize.height) ||
+        !isfinite(f.fullSize.width) || !isfinite(f.fullSize.height) ||
+        !isfinite(f.configuredSize.width) || !isfinite(f.configuredSize.height) ||
+        !isfinite(f.tableSize.width) || !isfinite(f.tableSize.height) ||
+        !isfinite(f.hostSize.width) || !isfinite(f.hostSize.height) ||
+        !isfinite(f.barHeight) || f.nativeSize.width <= 0 || f.nativeSize.height <= 0 ||
+        f.fullSize.width <= 0 || f.fullSize.height <= 0 ||
+        f.configuredSize.width <= 0 || f.configuredSize.height <= 0 ||
+        f.tableSize.width <= 0 || f.tableSize.height <= 0 ||
+        f.hostSize.width <= 0 || f.hostSize.height <= 0 || f.barHeight <= 2.0) return false;
+    if (f.fullSize.width != f.nativeSize.width || f.configuredSize.width != f.fullSize.width ||
+        f.tableSize.width != f.fullSize.width || f.hostSize.width != f.fullSize.width ||
+        f.fullSize.height <= f.nativeSize.height || f.configuredSize.height != f.fullSize.height ||
+        f.tableSize.height != f.fullSize.height || f.hostSize.height != f.fullSize.height ||
+        fabs((f.fullSize.height - f.nativeSize.height) - f.barHeight) > 1e-6) return false;
+    return true;
+}
+
 // 只处理贴着已实测底栏上沿的视口，并按当前窗口坐标计算。
 static inline double ks999_viewportExtension(double nativeEnd, double barTop, double barEnd) {
     if (!isfinite(nativeEnd) || !isfinite(barTop) || !isfinite(barEnd) || barEnd <= barTop ||

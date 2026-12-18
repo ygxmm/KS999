@@ -101,6 +101,8 @@
 @property (nonatomic, readonly) KS999KwaiPhotoComponent *photoComponent;
 @property (nonatomic, readonly) BOOL updatingContentLayout;
 @property (nonatomic, readonly) BOOL isInZoomInCleanScreenMode;
+// Optional speed-state getter; use only after an exact B16@0:8 ABI check.
+- (BOOL)kmpIsBeginLongPressSpeed;
 // Optional early-close entry, verified on 10118 as v20@0:8B16.
 - (void)setIsVideoZoomingModeUsed:(BOOL)zooming;
 @end
