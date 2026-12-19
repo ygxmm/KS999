@@ -495,6 +495,27 @@ static void ks999_autoScrollNextSyncAdopted(id owner,
     return %orig(feed);
 }
 
+/* Every feed surface (home tab, discover, featured, detail) creates its own
+ * module instance. The progress callback above is not delivered for every
+ * surface, so the same per-manager policy is also applied on the native
+ * playback-status and item-change boundaries. Only an enabled, valid manager
+ * is ever written; OFF restores are untouched.
+ */
+- (void)videoPlayingStatusChanged:(BOOL)playing feed:(id)feed {
+    ks999_autoScrollNextSyncNativeModule(self);
+    %orig;
+}
+
+- (void)ksgr_itemDidChange:(id)item {
+    ks999_autoScrollNextSyncNativeModule(self);
+    %orig;
+}
+
+- (void)observeStatusEvents {
+    ks999_autoScrollNextSyncNativeModule(self);
+    %orig;
+}
+
 %end
 %end
 

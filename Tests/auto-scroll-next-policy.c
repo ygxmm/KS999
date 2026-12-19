@@ -121,20 +121,46 @@ static void manager_a_never_writes_b(void) {
     assert(syncPolicy(&aPolicy, &a, false));
 }
 
-static void failed_activation_is_not_retried_while_on(void) {
+/* A partially activated period must finish on the next sync. An Applied flag
+ * that native cancelled in the meantime is never reacquired; only the unsettled
+ * flag is retried. Once activation succeeds the period is stable again.
+ */
+static void failed_activation_retries_unsettled_flag(void) {
     KS999AutoScrollNextPolicy policy = {0};
     Native native = {0};
     native.writeFailures[1] = 1;
     assert(!syncPolicy(&policy, &native, true));
+    assert(native.values[0] && !native.values[1]);
     native.values[0] = false; // Native cancellation after partial activation.
     unsigned reads = native.reads, writes = native.writes;
-    assert(!syncPolicy(&policy, &native, true));
+    assert(syncPolicy(&policy, &native, true));
+    assert(!native.values[0]);
+    assert(native.values[1]);
+    assert(native.reads == reads && native.writes == writes + 1);
+    reads = native.reads; writes = native.writes;
+    for (unsigned i = 0; i < 100; ++i) assert(syncPolicy(&policy, &native, true));
     assert(native.reads == reads && native.writes == writes);
     assert(syncPolicy(&policy, &native, false));
     assert(!ks999_autoScrollNextHasDirty(&policy));
-    assert(syncPolicy(&policy, &native, true)); // Explicit new period may retry.
-    assert(native.values[0] && native.values[1]);
+}
+
+/* A failed read must not be mistaken for "native already true"; the next sync
+ * re-reads and can still acquire the flag.
+ */
+static void failed_read_is_retried_next_sync(void) {
+    KS999AutoScrollNextPolicy policy = {0};
+    Native native = {0};
+    native.readFailures[0] = 1;
+    assert(!syncPolicy(&policy, &native, true));
+    assert(policy.flags[0].write == KS999AutoScrollNextClean);
+    assert(!policy.flags[0].observed);
+    assert(syncPolicy(&policy, &native, true));
+    assert(native.values[0]);
+    assert(policy.flags[0].write == KS999AutoScrollNextApplied);
+    assert(policy.flags[0].observed);
     assert(syncPolicy(&policy, &native, false));
+    assert(!native.values[0]);
+    assert(!ks999_autoScrollNextHasDirty(&policy));
 }
 
 static void failed_return_keeps_only_dirty_field(void) {
@@ -394,7 +420,8 @@ int main(void) {
     RUN(stable_on_preserves_native_cancel);
     RUN(off_edits_create_fresh_on_baseline);
     RUN(manager_a_never_writes_b);
-    RUN(failed_activation_is_not_retried_while_on);
+    RUN(failed_activation_retries_unsettled_flag);
+    RUN(failed_read_is_retried_next_sync);
     RUN(failed_return_keeps_only_dirty_field);
     RUN(failed_return_after_mutation_is_reconciled);
     RUN(failed_reads_do_not_invent_snapshots);
@@ -413,6 +440,6 @@ int main(void) {
     RUN(reservation_cleanup_is_safe_after_native_failure);
     RUN(reservation_cleanup_is_safe_after_preparation_failure);
     RUN(replacement_owner_respects_same_context_service_and_pending);
-    puts("24 production-policy cases passed (12 flags + 12 assembly); ObjC/runtime lifecycle not executed");
+    puts("25 production-policy cases passed (13 flags + 12 assembly); ObjC/runtime lifecycle not executed");
     return 0;
 }

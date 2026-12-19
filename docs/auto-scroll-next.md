@@ -4,7 +4,8 @@
 
 - 独立开关默认关闭，设置只保存 KS999 自己的 `com.ygxmm.ks999.auto_scroll_next`。
 - 开启代表对当前原生模块实例的两个切换标志授权；不改快手全局自动播放设置或系统音量。
-- 已存在的目标模块在下一次原生更新/资格回调同步；缺失模块的页面在下一次原生 Groot 组件装配时接入。开启设置本身不强制重建已驻留页面、不重启应用；必要时重新进入页面或在下次正常启动后使用。
+- 全部视频页（首页 Tab、发现、精选、关注、同城、详情、广告详情）各自的原生模块实例都会同步：装配 `loadComponents:` 之后，以及 `updateWithFeed:`、`enableSwitchNextWithFeed:`、`videoPlayingStatusChanged:feed:`、`ksgr_itemDidChange:`、`observeStatusEvents` 五个原生入口。不是只对精选页生效。
+- 一次授权失败（例如模块 manager 尚未接线完成时 setter 抛异常）会保留该标志为未完成状态，下一次原生回调继续重试；已经成功写入（Applied）的标志在原生取消后不会被抢回。
 - 原生 Feed 资格、播放完成、降级/disabled、后台/面板/取消等判定继续生效。没有定时模拟滑动、逐帧滚动 Hook 或强制每条播放改写。
 
 ## 单一装配与状态归属

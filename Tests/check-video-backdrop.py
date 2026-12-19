@@ -30,7 +30,8 @@ class VideoBackdropContract(unittest.TestCase):
     def test_target_identity_is_read_not_guessed(self):
         for token in ('object_getClass(container) == ks999_videoBackdropClass("KSCommentFakeInputViewContainer")',
                       '"KSUnhittableView"', '"KSGRMPlayProgressView"',
-                      '"KSGRTabBarBrowseViewController"', '"KSGRTabBarFeaturedBrowseViewController"',
+                      'for (UIResponder *r = page.nextResponder; r; r = r.nextResponder)',
+                      '[r isKindOfClass:UIViewController.class]',
                       'ks999_videoBackdropDark(backdrop.backgroundColor)',
                       'ks999_videoBackdropProgressFits(overlay, ks999_videoBackdropProgress(overlay))',
                       'ks999_videoBackdropVisible(page, page.window)'):

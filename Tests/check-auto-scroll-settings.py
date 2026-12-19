@@ -213,7 +213,7 @@ class AutoScrollSettingsContracts(unittest.TestCase):
         self.assertNotRegex(HOOK, r"lastAppliedKS999Enabled|hasSnapshot|ownsModule|SyncTaggedModule|SyncModule\(")
         self.assertIn("s->managerIdentity != io->managerIdentity", POLICY)
         self.assertIn("flag->write = KS999AutoScrollNextEnableUncertain;", POLICY)
-        self.assertIn("if (enabled && s->enabledPeriod) return s->activationOK;", POLICY)
+        self.assertIn("if (enabled && s->enabledPeriod && s->activationOK) return true;", POLICY)
 
     def test_exception_containment_and_exactly_once_orig_are_source_contracts_only(self):
         sync = body(HOOK, "static BOOL ks999_autoScrollNextSyncNativeModule(")
@@ -286,8 +286,8 @@ class ProductionPolicyBehavior(unittest.TestCase):
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             result = subprocess.run([executable], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(len(re.findall(r"^PASS ", result.stdout, re.MULTILINE)), 24)
-            self.assertIn("24 production-policy cases passed (12 flags + 12 assembly)", result.stdout)
+            self.assertEqual(len(re.findall(r"^PASS ", result.stdout, re.MULTILINE)), 25)
+            self.assertIn("25 production-policy cases passed (13 flags + 12 assembly)", result.stdout)
 
     def test_native_failure_cleanup_has_real_production_policy_coverage(self):
         # The host test above calls the SAME begin/end/decision helpers as the

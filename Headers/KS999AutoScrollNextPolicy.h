@@ -18,6 +18,11 @@ typedef enum {
 
 typedef struct {
     bool original;
+    /* A successful read is the only proof that `original` is a native value.
+     * A failed read leaves this false so the next sync retries instead of
+     * treating the flag as a no-op ("native already true").
+     */
+    bool observed;
     KS999AutoScrollNextWrite write;
 } KS999AutoScrollNextFlag;
 
@@ -47,7 +52,10 @@ static inline bool ks999_autoScrollNextHasDirty(const KS999AutoScrollNextPolicy 
 static inline bool ks999_autoScrollNextReturnFlag(KS999AutoScrollNextFlag *flag,
                                                  unsigned index,
                                                  const KS999AutoScrollNextIO *io) {
-    if (flag->write == KS999AutoScrollNextClean) return true;
+    if (flag->write == KS999AutoScrollNextClean) {
+        flag->observed = false; // Clean flags are observed again by a new ON period.
+        return true;
+    }
     bool current;
     if (!io->read(io->context, index, &current)) return false;
     /* We only ever acquire false -> true. A different live value is native
@@ -56,11 +64,13 @@ static inline bool ks999_autoScrollNextReturnFlag(KS999AutoScrollNextFlag *flag,
      */
     if (!current || current == flag->original) {
         flag->write = KS999AutoScrollNextClean;
+        flag->observed = false;
         return true;
     }
     flag->write = KS999AutoScrollNextReturnUncertain;
     if (!io->write(io->context, index, flag->original)) return false;
     flag->write = KS999AutoScrollNextClean;
+    flag->observed = false;
     return true;
 }
 
@@ -71,23 +81,46 @@ static inline bool ks999_autoScrollNextPolicySync(KS999AutoScrollNextPolicy *s,
     if (s->managerIdentity && s->managerIdentity != io->managerIdentity) return false;
     s->managerIdentity = io->managerIdentity;
     if (s->synchronizing) return true;
-    /* No read, setter, or retry during a stable ON period. Native cancel wins,
-     * including after a failed setter. A new OFF/ON creates a new baseline.
+    /* A *successful* ON period is stable: native cancel wins and no read or
+     * setter is repeated until a new OFF/ON period. A period that never
+     * finished activating must keep trying, otherwise one early failure (for
+     * example a manager that is still being wired up) would leave the module
+     * unauthorized for the whole session. Retries only touch unsettled flags;
+     * a flag that already reached Applied is never replayed after a native
+     * cancel.
      */
-    if (enabled && s->enabledPeriod) return s->activationOK;
+    if (enabled && s->enabledPeriod && s->activationOK) return true;
     s->synchronizing = true;
     s->enabledPeriod = enabled;
     bool ok = true;
-    for (unsigned i = 0; i < KS999AutoScrollNextFlagCount; ++i) {
-        if (!ks999_autoScrollNextReturnFlag(&s->flags[i], i, io)) ok = false;
-    }
-    if (enabled) {
+    if (!enabled) {
+        for (unsigned i = 0; i < KS999AutoScrollNextFlagCount; ++i) {
+            if (!ks999_autoScrollNextReturnFlag(&s->flags[i], i, io)) ok = false;
+        }
+        s->activationOK = false;
+    } else {
         for (unsigned i = 0; i < KS999AutoScrollNextFlagCount; ++i) {
             KS999AutoScrollNextFlag *flag = &s->flags[i];
             /* A failed prior return must not be snapshotted as native state. */
-            if (flag->write != KS999AutoScrollNextClean) continue;
+            if (flag->write == KS999AutoScrollNextReturnUncertain) {
+                if (!ks999_autoScrollNextReturnFlag(flag, i, io)) ok = false;
+            }
+            if (flag->write == KS999AutoScrollNextApplied) continue;
+            if (flag->write == KS999AutoScrollNextEnableUncertain) {
+                if (io->write(io->context, i, true))
+                    flag->write = KS999AutoScrollNextApplied;
+                else
+                    ok = false;
+                continue;
+            }
+            /* Clean without a successful read: retry the snapshot. Clean with
+             * observed == true means the native value was already true, so the
+             * enhancement never owned it and must not reacquire it later.
+             */
+            if (flag->observed) continue;
             bool current;
             if (!io->read(io->context, i, &current)) { ok = false; continue; }
+            flag->observed = true;
             flag->original = current;
             if (current) continue; // No write means no restoration ownership.
             flag->write = KS999AutoScrollNextEnableUncertain;
@@ -97,8 +130,6 @@ static inline bool ks999_autoScrollNextPolicySync(KS999AutoScrollNextPolicy *s,
                 ok = false; // Preserve possible mutation even when IO throws.
         }
         s->activationOK = ok;
-    } else {
-        s->activationOK = false;
     }
     s->synchronizing = false;
     return ok;

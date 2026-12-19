@@ -5,6 +5,7 @@
 在 `14.11.20 / build10129`、KS999 5.2.0-52（arm64e UUID `a5b95bf3…`）实采首页推荐流：
 
 - 视频页为 `KSGRTabBarBrowseViewController`（index 3），表格/宿主/媒体/播放器均为 `393×852`；拖动进度条时几何不变，排除“视口缩回 769”。
+- 判定不再限定 `KSGRTabBarBrowseViewController` / `KSGRTabBarFeaturedBrowseViewController` 两个类：只要假评论输入容器被隐藏、其父视图是不透明黑、外层是带唯一底部 `KSGRMPlayProgressView` 的 `KSUnhittableView`，且该页面由任意可见视图控制器承载，就清该背板。首页、精选、关注、同城、详情、广告详情等全部视频页共用同一判定。
 - 底部 83pt 的黑来自页面叠加层：`KSUnhittableView` 的子视图 `UIView`（`0,769,393,83`）。静止时它的背景是透明灰（`UIExtendedGrayColorSpace 0 0`），拖动时命中链显示它变成不透明黑（`UIExtendedSRGBColorSpace 0 0 0 1`）。
 - 黑出现的同时，原生把假评论输入容器 `KSCommentFakeInputViewContainer` `setHidden:YES`；两者叠在同一条底部区域。松手后容器恢复显示、背板回到透明。
 

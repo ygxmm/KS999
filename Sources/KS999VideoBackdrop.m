@@ -70,9 +70,14 @@ static BOOL ks999_videoBackdropProgressFits(UIView *overlay, UIView *progress) {
 static BOOL ks999_videoBackdropPageVisible(UIView *overlay) {
     UIView *page = overlay.superview;
     if (!page || page.window == nil) return NO;
-    UIResponder *responder = page.nextResponder;
-    if (!ks999_videoBackdropIsClass(responder, "KSGRTabBarBrowseViewController") &&
-        !ks999_videoBackdropIsClass(responder, "KSGRTabBarFeaturedBrowseViewController")) return NO;
+    /* The fake-input container plus the exact bottom progress strip is already
+     * the video-page shape; do not restrict the fix to the home tab and the
+     * featured tab. Any live view controller of such a page participates. */
+    UIViewController *controller = nil;
+    for (UIResponder *r = page.nextResponder; r; r = r.nextResponder) {
+        if ([r isKindOfClass:UIViewController.class]) { controller = (UIViewController *)r; break; }
+    }
+    if (!controller) return NO;
     return ks999_videoBackdropVisible(page, page.window);
 }
 static BOOL ks999_videoBackdropFacts(UIView *container, BOOL hidden, KS999VideoBackdropFacts *out) {
