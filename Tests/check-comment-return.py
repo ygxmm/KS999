@@ -56,7 +56,8 @@ class CommentReturnContracts(unittest.TestCase):
   for t in ('!c.isShowingSlideCommentView','!fake.isCommentPanelScene','!fake.isVoiceInputState',
             '![fake isFirstResponder]','![detail isInCommentVideoZoomingMode]',
             '![detail isVideoZoomingModeUsed]','!detail.isInZoomInCleanScreenMode',
-            '!detail.presentedViewController','!detail.updatingContentLayout'):
+            '!detail.presentedViewController','!detail.updatingContentLayout',
+            '(!detail.isInZoomInCleanScreenMode || ks999_detailAllowsCleanScreenDrag(detail,c,page))'):
    self.assertIn(t,IDLE)
  def test_same_existing_coordinator_and_writers(self):
   self.assertEqual(S.count('static BOOL ks999_detailInputIdle('),1)
@@ -74,10 +75,16 @@ class CommentReturnContracts(unittest.TestCase):
 
 # Executable policy oracle only. source_gate additionally checks the legacy
 # production predicate still present in the supplied source, exposing the old bug.
-LIVE=('slide','scene','voice','first','comment_zoom','video_zoom','clean','presented','updating')
+# 清屏例外只由源码里那条共用生产谓词放行：清屏+真实进度条拖动，且非倍速。
+LIVE=('slide','scene','voice','first','comment_zoom','video_zoom','presented','updating')
+CLEAN_EXCEPTION='ks999_detailAllowsCleanScreenDrag(detail,c,page)' in IDLE
 def facts(**kw):
- f=dict.fromkeys(LIVE,False);f.update(owners=True,abi=True,opening=True);f.update(kw);return f
-def expected_idle(f):return f['owners'] and f['abi'] and not any(f[k] for k in LIVE)
+ f=dict.fromkeys(LIVE+('clean','drag','speed'),False);f.update(owners=True,abi=True,opening=True);f.update(kw);return f
+def expected_idle(f):
+ if not (f['owners'] and f['abi']):return False
+ if any(f[k] for k in LIVE):return False
+ if not f['clean']:return True
+ return CLEAN_EXCEPTION and f['drag'] and not f['speed']
 def source_gate(f):
  ok=expected_idle(f)
  return ok and (not f['opening'] if 'c.commentPanelOpenning' in IDLE else True)
@@ -86,6 +93,22 @@ class CommentGateReplay(unittest.TestCase):
  def test_observed_close_with_open_notification_latched(self):
   # Runtime seq43: slide becomes false; seq45/49 updates with opening still true.
   f=facts();self.assertTrue(source_gate(f),'closed visibility should pass despite the stale notification latch')
+ def test_clean_screen_alone_still_hands_the_lease_back(self):
+  # 原反例保留：仅清屏、没有真实拖动时，底栏与底罩仍按原生黑恢复。
+  self.assertTrue(CLEAN_EXCEPTION,'source must route both read points through the shared gate')
+  self.assertFalse(source_gate(facts(clean=True)))
+  self.assertFalse(source_gate(facts(clean=True,drag=False,speed=False)))
+ def test_clean_screen_progress_drag_is_the_only_clear_exception(self):
+  # 真机同现：清屏+拖动放行；叠加倍速/评论/语音/呈现/更新任一仍拒绝。
+  self.assertTrue(source_gate(facts(clean=True,drag=True)))
+  for key in ('speed','comment_zoom','video_zoom','voice','first','slide','presented','updating'):
+   with self.subTest(active=key):self.assertFalse(source_gate(facts(clean=True,drag=True,**{key:True})))
+  self.assertFalse(source_gate(facts(clean=True,drag=True,owners=False)))
+  self.assertFalse(source_gate(facts(clean=True,drag=True,abi=False)))
+ def test_clean_screen_drag_scene_mismatch_and_off_state_rejected(self):
+  self.assertFalse(source_gate(facts(clean=True,drag=True,owners=False)))
+  # 关态语义：清屏+拖动本身不触碰开关；关闭时由生产谓词的透明/隐藏事实拒绝。
+  self.assertFalse(source_gate(facts(clean=True,drag=True,scene=True)))
  def test_real_opening_transition_and_visible_panel_remain_excluded(self):
   for key in LIVE:
    with self.subTest(active=key):self.assertFalse(source_gate(facts(**{key:True})))

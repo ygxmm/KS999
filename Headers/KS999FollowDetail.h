@@ -51,6 +51,8 @@ FOUNDATION_EXPORT void ks999_restoreDetailShades(void);
 @end
 @interface KS999KwaiFollowDetail (KS999CommentGeometry)
 @property (nonatomic, readonly) BOOL isInCommentVideoZoomingMode;
+// Optional; verify B16@0:8 before dispatching on the current detail.
+- (BOOL)kmpIsDragPlayProgress;
 @end
 @interface KS999KwaiVideoFeed (KS999OrdinaryMedia)
 @property (nonatomic, readonly) BOOL isImage;
@@ -73,6 +75,7 @@ FOUNDATION_EXPORT void ks999_restoreDetailShades(void);
 @property (nonatomic, readonly) KS999KwaiDetailContext *factoryContext;
 @property (nonatomic, readonly) UIViewController *currentViewController;
 @property (nonatomic, readonly) KS999KwaiFollowDetail *detailViewController;
+@property (nonatomic, readonly) KS999KwaiVideoFeed *currentFeed;
 @property (nonatomic, readonly) BOOL isShowingSlideCommentView;
 - (UIColor *)_backgroundViewBackgroundColorForFeed:(id)feed;
 @end

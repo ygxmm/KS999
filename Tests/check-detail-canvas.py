@@ -177,8 +177,58 @@ class CanvasContracts(unittest.TestCase):
  def test_native_color_and_layout_are_different_events(self):
   self.assertIn('ks999_updateDetailBottom(self, YES',H)
   self.assertIn('ks999_updateDetailBottom(self, NO',H)
-  self.assertEqual(S.count('if (nativeUpdate) ks999_detailPrepareNativeHidden(s);'),2)
+  # 9ecba2c 真机验证语义：原生赋色事务先还属性、再恢复整栏，最后由唯一
+  # 协调路径重清；普通布局不得清掉让权记录。v57 忽略 nativeColors 会永久让权。
+  self.assertEqual(S.count('if (nativeColors) ks999_detailRestoreProperties(s);'),2)
+  self.assertEqual(S.count('else if (nativeUpdate) ks999_detailPrepareNativeHidden(s);'),2)
+  self.assertEqual(S.count('if (nativeColors) ks999_detailRestoreBar('),2)
   self.assertEqual(S.count('@finally { ks999_detailBarNativeDepth--;s.updating=NO; }'),2)
+  for head,tail in (('void ks999_updateDetailBottom(','void ks999_updateDetailInput('),
+                    ('void ks999_updateDetailInput(','void ks999_updateFollowDetail(')):
+   body=part(head,tail);transaction=body[body.index('@try {'):]
+   order=[transaction.index(x) for x in ('if (nativeColors) ks999_detailRestoreProperties(s);',
+           'if (nativeUpdate) nativeUpdate();','if (nativeColors) ks999_detailRestoreBar(')]
+   self.assertEqual(order,sorted(order))
+   self.assertLess(order[-1],transaction.index('ks999_detailReconcileBar(component);'))
+ def test_scrub_shade_can_reach_only_the_owner_in_the_component_table(self):
+  # 10129: the direct factory slot was nil, but manager.components had 144 entries.
+  selector=part('static KS999KwaiDetailBottom *ks999_detailDragBottom(', 'static BOOL ks999_detailAllowsCleanScreenDrag(')
+  for token in ('page.containerFactory.bottomViewComponent','page.componentManager.components',
+                'components.count>512','ks999_detailDragOwnerMatches(', 'if (match) return nil;'):
+   self.assertIn(token,selector)
+  gate=part('static BOOL ks999_detailAllowsCleanScreenDrag(', 'static BOOL ks999_detailBarSame(')
+  self.assertLess(gate.index('[detail kmpIsDragPlayProgress]'),gate.index('ks999_detailDragBottom(page,detail)'))
+  self.assertNotIn('method_getImplementation(',gate)
+  self.assertNotRegex(gate,r'facts\.(?:same\w*|uniqueCurrentCard)\s*=\s*true')
+ def test_clean_screen_drag_exception_single_shared_and_host_tested(self):
+  gate=part('static BOOL ks999_detailDragOwnerMatches(', 'static BOOL ks999_detailBarSame(')
+  for x in ('facts.cleanScreenMode=detail.isInZoomInCleanScreenMode;',
+            'ks999_detailPageContext(page)','ks999_detailDragOwnerMatches(component,page,detail)',
+            'component.currentViewController==page','component.detailViewController==detail',
+            'component.isShowingSlideCommentView','component.currentFeed==feed',
+            '@selector(kmpIsDragPlayProgress)','@selector(kmpIsBeginLongPressSpeed)',
+            'strcmp(method_getTypeEncoding(dragGetter),"B16@0:8")',
+            'strcmp(method_getTypeEncoding(speedGetter),"B16@0:8")',
+            'ks999_detailUniquePagingCell(cells,table,table.currentIndex)==cell',
+            'facts.scrolling=table.dragging || table.decelerating || table.isRepositioning || table.isFastAnimation',
+            'facts.sameModel=[photo viewModel]==detail.viewModel && [detail.viewModel feed]==feed',
+            'facts.sameWindow=window && host.window==window && input.window==window && media.window==window',
+            'ks999_detailCleanScreenDragAllowed(facts)'):
+   self.assertIn(x,gate)
+  self.assertEqual(S.count('ks999_detailAllowsCleanScreenDrag('),3)
+  self.assertEqual(S.count('ks999_detailCleanScreenDragAllowed('),1)
+  shade=part('static BOOL ks999_detailShadeExit(','static BOOL ks999_detailShadeClearable(')
+  self.assertIn('if ([detail isInCommentVideoZoomingMode]) return YES;',shade)
+  self.assertIn('if (detail.isInZoomInCleanScreenMode && !ks999_detailAllowsCleanScreenDrag(detail,nil,page)) return YES;',shade)
+  self.assertIn('(!detail.isInZoomInCleanScreenMode || ks999_detailAllowsCleanScreenDrag(detail,c,page))',
+                part('static BOOL ks999_detailInputIdle(','static void ks999_detailReconcileBar('))
+  policy=read('Headers/KS999DetailPresentationPolicy.h')
+  self.assertIn('KS999DetailCleanScreenFacts',policy)
+  self.assertIn('ks999_detailCleanScreenDragAllowed(KS999DetailCleanScreenFacts f)',policy)
+  self.assertIn('ks999_detailCleanScreenDragAllowed',read('Tests/detail-presentation-policy.c'))
+  self.assertEqual(H.count('%orig'),10)
+  for x in ('dispatch_after','NSTimer','%hook UIView','%hook CALayer'):
+   self.assertNotIn(x,S+H)
  def test_comment_and_voice_excluded(self):
   idle=part('static BOOL ks999_detailInputIdle(', 'static void ks999_detailReconcileBar(')
   for x in ('!c.isShowingSlideCommentView','!fake.isCommentPanelScene','!fake.isVoiceInputState',

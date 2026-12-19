@@ -6,7 +6,7 @@
 #import <string.h>
 
 @interface KS999SpeedTipBinding : NSObject
-@property (nonatomic, weak) KS999KwaiCubeRoot *root;
+@property (nonatomic, weak) UIViewController *owner;
 @property (nonatomic, weak) KS999KwaiSlideBrowse *page;
 @property (nonatomic, weak) KS999KwaiFeaturedDetail *detail;
 @property (nonatomic, weak) UIScrollView *table;
@@ -82,6 +82,24 @@ static BOOL ks999_speedTipSceneEligible(KS999KwaiFeaturedDetail *detail, BOOL ma
     return KS999SpeedTipSceneEligible(facts);
 }
 
+// Home opens some feeds as the top controller of a navigation stack (10129).
+// An existing Cube stays authoritative even when its selection is changing.
+static UIViewController *ks999_speedTipOwner(KS999KwaiSlideBrowse *page) {
+    KS999KwaiCubeRoot *root = nil;
+    for (UIViewController *p = page.parentViewController; p; p = p.parentViewController) {
+        if (ks999_speedTipIsClass(p, "KSCubeRootViewController")) { root = (id)p; break; }
+    }
+    if (root) {
+        if (root.selectedVC != page) return nil;
+        return root;
+    }
+    UINavigationController *nav = page.navigationController;
+    if (!nav || !KS999SpeedTipNavigationSelected(page.parentViewController == nav,
+            nav.topViewController == page, nav.visibleViewController == page,
+            nav.presentedViewController != nil || page.presentedViewController != nil)) return nil;
+    return nav;
+}
+
 // Resolve only the show-call host's exact, currently-selected ordinary-video card.
 static KS999SpeedTipBinding *ks999_speedTipResolve(UIView *host, BOOL requireScene) {
     if (!NSThread.isMainThread || !ks999_speedTipIsClass(host, "KSSlideEventInterceptView")) return nil;
@@ -90,18 +108,12 @@ static KS999SpeedTipBinding *ks999_speedTipResolve(UIView *host, BOOL requireSce
         detail.viewIfLoaded != host || (requireScene &&
             (!ks999_speedTipSceneEligible(detail, NO) || detail.presentedViewController))) return nil;
     KS999KwaiSlideBrowse *page = (id)detail.parentViewController;
-    /* KSGRTabBarBrowseViewController is the base of every tab video page
-     * (home, featured, gzone recommend, cube); long-press speed must keep the
-     * video full height on all of them. */
     if (!ks999_speedTipIsClass(page, "KSGRTabBarBrowseViewController") ||
         !page.tableView || detail.layoutConfig != page.layoutConfig) return nil;
-    KS999KwaiCubeRoot *root = nil;
-    for (UIViewController *p = page.parentViewController; p; p = p.parentViewController) {
-        if (ks999_speedTipIsClass(p, "KSCubeRootViewController")) { root = (id)p; break; }
-    }
-    UIView *rootView = root.viewIfLoaded, *pageView = page.viewIfLoaded;
+    UIViewController *owner = ks999_speedTipOwner(page);
+    UIView *rootView = owner.viewIfLoaded, *pageView = page.viewIfLoaded;
     UIWindow *window = pageView.window;
-    if (!root || root.selectedVC != page || !rootView || !window || rootView.window != window ||
+    if (!owner || !rootView || !window || rootView.window != window ||
         ![pageView isDescendantOfView:rootView] || !ks999_speedTipVisible(pageView, window) ||
         !ks999_speedTipVisible(host, window) || host.superview == nil) return nil;
 
@@ -138,13 +150,13 @@ static KS999SpeedTipBinding *ks999_speedTipResolve(UIView *host, BOOL requireSce
         !media || media.superview != host || media.window != window) return nil;
 
     KS999SpeedTipBinding *b = [KS999SpeedTipBinding new];
-    b.root = root; b.page = page; b.detail = detail; b.table = table; b.cell = cell;
+    b.owner = owner; b.page = page; b.detail = detail; b.table = table; b.cell = cell;
     b.item = item; b.host = host; b.photo = photo; b.model = model; b.feed = feed;
     b.media = media; b.window = window; b.config = page.layoutConfig;
     return b;
 }
 static BOOL ks999_speedTipSameBinding(KS999SpeedTipBinding *a, KS999SpeedTipBinding *b) {
-    return a && b && a.root == b.root && a.page == b.page && a.detail == b.detail &&
+    return a && b && a.owner && a.owner == b.owner && a.page == b.page && a.detail == b.detail &&
         a.table == b.table && a.cell == b.cell && a.item == b.item && a.host == b.host &&
         a.photo == b.photo && a.model == b.model && a.feed == b.feed && a.media == b.media &&
         a.window == b.window && a.config == b.config;

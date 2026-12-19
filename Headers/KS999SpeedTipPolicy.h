@@ -1,6 +1,12 @@
 #pragma once
 #include <stdbool.h>
 
+// Only for a non-Cube browse page. A Cube selection mismatch is final.
+static inline bool KS999SpeedTipNavigationSelected(bool direct, bool top,
+                                                   bool visible, bool presented) {
+    return direct && top && visible && !presented;
+}
+
 // Raw native scene facts are tested as combinations, not a precomputed
 // "ordinary" boolean that could accidentally reject long-press clean-screen.
 typedef struct {

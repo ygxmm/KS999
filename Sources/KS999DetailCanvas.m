@@ -6,6 +6,7 @@
 #import "KS999Config.h"
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#include <string.h>
 
 // 兼容既有接线函数名；旧Follow专用实现已移出Sources，只保留这一位写入协调者。
 static char ks999_detailMediaKey, ks999_detailBarKey, ks999_detailRejectedKey;
@@ -431,6 +432,92 @@ static BOOL ks999_detailBottomOwnedByPage(KS999KwaiFollowBrowse *page, KS999Kwai
             [(KS999KwaiDetailBottom *)c factoryContext]==page.factoryContext) matches++;
     return matches==1;
 }
+// 只有清屏拖动需要底栏与底罩共用这一项授权。普通观看、分页和媒体几何不走此处。
+static BOOL ks999_detailDragOwnerMatches(KS999KwaiDetailBottom *component,
+        KS999KwaiFollowBrowse *page, KS999KwaiFollowDetail *detail) {
+    if (!ks999_detailClass(component,"KSGRMBottomViewComponent") ||
+        component.factoryContext!=page.factoryContext) return NO;
+    SEL getters[]={@selector(currentViewController),@selector(detailViewController),@selector(currentFeed)};
+    for (size_t i=0; i<sizeof(getters)/sizeof(getters[0]); i++) {
+        Method getter=class_getInstanceMethod(object_getClass(component),getters[i]);
+        char type[32]={0};
+        if (!getter || method_getNumberOfArguments(getter)!=2) return NO;
+        method_getReturnType(getter,type,sizeof(type));
+        if (type[0]!='@') return NO;
+    }
+    return component.currentViewController==page && component.detailViewController==detail;
+}
+static KS999KwaiDetailBottom *ks999_detailDragBottom(KS999KwaiFollowBrowse *page,
+        KS999KwaiFollowDetail *detail) {
+    // 10129 的实际视频详情上 factory 直连为空，底栏在 manager 的组件表内。
+    id direct=page.containerFactory.bottomViewComponent;
+    if (ks999_detailDragOwnerMatches(direct,page,detail)) return direct;
+    NSArray *components=page.componentManager.components;
+    if (![components isKindOfClass:NSArray.class] || components.count>512) return nil;
+    KS999KwaiDetailBottom *match=nil;
+    for (id candidate in components) {
+        if (!ks999_detailDragOwnerMatches(candidate,page,detail)) continue;
+        if (match) return nil;
+        match=candidate;
+    }
+    return match;
+}
+static BOOL ks999_detailAllowsCleanScreenDrag(KS999KwaiFollowDetail *detail,
+        KS999KwaiDetailBottom *component, KS999KwaiFollowBrowse *page) {
+    if (!detail || !page) return NO;
+    Method dragGetter=class_getInstanceMethod(object_getClass(detail),@selector(kmpIsDragPlayProgress));
+    Method speedGetter=class_getInstanceMethod(object_getClass(detail),@selector(kmpIsBeginLongPressSpeed));
+    if (!dragGetter || strcmp(method_getTypeEncoding(dragGetter),"B16@0:8")) return NO;
+    KS999DetailCleanScreenFacts facts={0};
+    facts.cleanScreenMode=detail.isInZoomInCleanScreenMode;
+    facts.dragProgress=[detail kmpIsDragPlayProgress];
+    facts.speedGetterAvailable=speedGetter && !strcmp(method_getTypeEncoding(speedGetter),"B16@0:8");
+    facts.longPressSpeed=facts.speedGetterAvailable && [detail kmpIsBeginLongPressSpeed];
+    facts.transparentPreference=ks999_isBottomBarTransparentEnabled();
+    facts.commentHiddenOff=!ks999_isCommentInputHiddenEnabled();
+    if (!ks999_detailDragGesture(facts) || !ks999_detailPageContext(page)) return NO;
+
+    // 输入路径已由 ReconcileBar 证明组件属于页面；底罩路径仅接受唯一的同页拥有者。
+    if (!component) component=ks999_detailDragBottom(page,detail);
+    if (!ks999_detailDragOwnerMatches(component,page,detail)) return NO;
+    UIView *input=component.fakeInputView,*bg=component.backgroundView,*host=detail.viewIfLoaded;
+    KS999KwaiCommentInput *fake=ks999_detailClass(input,"KSCommentFakeInputViewContainer")?
+        (id)((KS999KwaiCommentInputContainer *)input).fakeView:nil;
+    if (!ks999_detailClass(fake,"KSTabCommentFakeInputView") || fake.superview!=input ||
+        !bg || input.superview!=bg || bg.superview!=component.containerView || !host) return NO;
+    KS999KwaiPhotoComponent *photo=detail.photoComponent;
+    if (!ks999_detailClass(photo,"KSTabBarFeedPhotoComponent")) return NO;
+    KS999KwaiVideoFeed *feed=photo.feed;
+    UIView *media=photo.view;
+    if (!ks999_detailClass(feed,"KSFeed") || !feed.isVideo || [feed kIsAd] || feed.isPanoramicVideo ||
+        !media || media.superview!=host || [photo useDuoContentLayout] || [photo useAdPhotoLayout] ||
+        [photo useProfileStateLayout] || !ks999_detailClass(detail.viewModel,"KSFeedViewModel")) return NO;
+    KS999KwaiFeaturedTable *table=(id)page.tableView;
+    KS999KwaiFeaturedCell *cell=(id)host.superview;
+    if (!ks999_detailClass(cell,"KSTBrowseTableViewCell") || cell.superview!=table ||
+        !ks999_detailClass(cell.grootViewItem,"KSGRTabBarFeedDetailViewItem")) return NO;
+    NSArray *cells=[table cellsOnTableView];
+    if (![cells isKindOfClass:NSArray.class] || cells.count>32) return NO;
+    UIWindow *window=page.viewIfLoaded.window;
+    facts.uniqueCurrentCard=ks999_detailUniquePagingCell(cells,table,table.currentIndex)==cell &&
+        [cell.grootViewItem viewController]==detail;
+    facts.sameOwner=detail.parentViewController==page && photo.feedDetailViewController==detail;
+    facts.sameContext=detail.layoutConfig==page.layoutConfig && [cell.grootViewItem layoutConfig]==page.layoutConfig;
+    facts.sameWindow=window && host.window==window && input.window==window && media.window==window &&
+        !host.hidden && host.alpha>.01 && ks999_detailCanvasNear([host convertRect:host.bounds toView:window].origin.y,0);
+    facts.sameModel=[photo viewModel]==detail.viewModel && [detail.viewModel feed]==feed;
+    facts.sameFeed=component.currentFeed==feed;
+    facts.scrolling=table.dragging || table.decelerating || table.isRepositioning || table.isFastAnimation;
+    facts.updatingContentLayout=detail.updatingContentLayout;
+    facts.commentZoom=[detail isInCommentVideoZoomingMode];
+    facts.videoZoom=[detail isVideoZoomingModeUsed];
+    facts.presenting=detail.presentedViewController!=nil;
+    facts.showingSlideComment=component.isShowingSlideCommentView;
+    facts.commentPanel=fake.isCommentPanelScene;
+    facts.voiceInput=fake.isVoiceInputState;
+    facts.inputFirstResponder=[fake isFirstResponder];
+    return ks999_detailCleanScreenDragAllowed(facts);
+}
 static BOOL ks999_detailBarSame(KS999DetailBarState *s) {
     KS999KwaiDetailBottom *c=s.component;
     return s && c && s.page && s.context && s.window && s.input && s.fake &&
@@ -529,8 +616,10 @@ static BOOL ks999_detailInputIdle(KS999KwaiFollowBrowse *page,
         host && host.window && host.window == page.viewIfLoaded.window &&
         !detail.presentedViewController && !detail.updatingContentLayout &&
         ![detail isInCommentVideoZoomingMode] && ![detail isVideoZoomingModeUsed] &&
-        !detail.isInZoomInCleanScreenMode && !c.isShowingSlideCommentView &&
-        !fake.isCommentPanelScene && !fake.isVoiceInputState && ![fake isFirstResponder];
+        !c.isShowingSlideCommentView && !fake.isCommentPanelScene && !fake.isVoiceInputState &&
+        ![fake isFirstResponder] &&
+        // 纯清屏仍不算空闲；只有真机验过的清屏+进度条拖动由共用策略放行。
+        (!detail.isInZoomInCleanScreenMode || ks999_detailAllowsCleanScreenDrag(detail,c,page));
 }
 static void ks999_detailReconcileBar(KS999KwaiDetailBottom *c) {
     UIView *input=c.fakeInputView,*bg=c.backgroundView;
@@ -682,7 +771,9 @@ static BOOL ks999_detailShadeExit(KS999KwaiFollowDetail *detail) {
     if (!photo) return YES;
     KS999KwaiVideoFeed *feed = photo.feed;
     if (!ks999_detailClass(feed,"KSFeed") || [feed kIsAd] || feed.isPanoramicVideo) return YES;
-    if ([detail isInCommentVideoZoomingMode] || detail.isInZoomInCleanScreenMode) return YES;
+    if ([detail isInCommentVideoZoomingMode]) return YES;
+    // 纯清屏仍退出；只有共用策略认可的清屏+进度条拖动继续清空底罩。
+    if (detail.isInZoomInCleanScreenMode && !ks999_detailAllowsCleanScreenDrag(detail,nil,page)) return YES;
     return NO;
 }
 static BOOL ks999_detailShadeClearable(KS999KwaiFollowDetail *detail) {
@@ -903,26 +994,21 @@ void ks999_restoreDetailShades(void) {
 }
 
 void ks999_updateDetailBottom(id component,BOOL nativeColors,dispatch_block_t nativeUpdate) {
-    (void)nativeColors; // Native refreshes no longer return the colour lease.
     if (!NSThread.isMainThread) { if (nativeUpdate) nativeUpdate();return; }
     if (ks999_detailBarNativeDepth) { if (nativeUpdate) nativeUpdate();return; }
     KS999DetailBarState *s=objc_getAssociatedObject(component,&ks999_detailBarKey);
     s.updating=YES;
     ks999_detailBarNativeDepth++;
     @try {
-        /* A native colour refresh is NOT an ownership return: it recomputes the
-         * bar backdrop (0.35/0.4 black) while the same owner is still active.
-         * Returning our clear lease there paints the 83pt strip black again.
-         * Only hidden state is handed back; colour is re-cleared afterwards by
-         * the single reconcile path. Real returns happen on switch-off or
-         * page exit through ks999_restoreFollowBrowse. */
-        if (nativeUpdate) ks999_detailPrepareNativeHidden(s);
+        if (nativeColors) ks999_detailRestoreProperties(s);
+        else if (nativeUpdate) ks999_detailPrepareNativeHidden(s);
         if (nativeUpdate) nativeUpdate();
+        // 明确赋色事务采用新基线；普通布局不能清掉让权记录。
+        if (nativeColors) ks999_detailRestoreBar(component);
         if (ks999_detailClass(component,"KSGRMBottomViewComponent")) ks999_detailReconcileBar(component);
     } @finally { ks999_detailBarNativeDepth--;s.updating=NO; }
 }
 void ks999_updateDetailInput(UIView *view,BOOL nativeColors,dispatch_block_t nativeUpdate) {
-    (void)nativeColors; // Same single-owner rule as the bar path.
     if (!NSThread.isMainThread) { if (nativeUpdate) nativeUpdate();return; }
     if (ks999_detailBarNativeDepth) { if (nativeUpdate) nativeUpdate();return; }
     UIView *input=ks999_detailClass(view,"KSTabCommentFakeInputView")?view.superview:view;
@@ -933,10 +1019,10 @@ void ks999_updateDetailInput(UIView *view,BOOL nativeColors,dispatch_block_t nat
     s.updating=YES;
     ks999_detailBarNativeDepth++;
     @try {
-        /* Same rule as the bar path: a native colour refresh keeps our clear
-         * lease and is followed by a single re-clear, never a return to black. */
-        if (nativeUpdate) ks999_detailPrepareNativeHidden(s);
+        if (nativeColors) ks999_detailRestoreProperties(s);
+        else if (nativeUpdate) ks999_detailPrepareNativeHidden(s);
         if (nativeUpdate) nativeUpdate();
+        if (nativeColors) ks999_detailRestoreBar(component);
         if (component) ks999_detailReconcileBar(component);
     } @finally { ks999_detailBarNativeDepth--;s.updating=NO; }
 }

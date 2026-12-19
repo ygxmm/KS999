@@ -2,6 +2,11 @@
 #include <assert.h>
 
 int main(void) {
+    /* Home videos (10129) have a navigation parent and no Cube ancestor. */
+    for (unsigned mask = 0; mask < 16; ++mask) {
+        bool selected = KS999SpeedTipNavigationSelected(mask & 1, mask & 2, mask & 4, mask & 8);
+        assert(selected == (mask == 7)); /* direct child + top + visible, no modal */
+    }
     KS999SpeedTipWriteFacts f = {0};
     assert(!KS999SpeedTipMayRedirect(f)); /* default off */
 

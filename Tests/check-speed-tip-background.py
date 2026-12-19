@@ -43,6 +43,20 @@ class SpeedTipBackgroundContract(unittest.TestCase):
         self.assertIn('[NSMapTable weakToStrongObjectsMapTable]', IMPL)
         self.assertIn('state.hasNativeColor = YES; // nil is a valid native value.', IMPL)
 
+    def test_selected_owner_is_cube_or_the_current_navigation_page(self):
+        resolver = IMPL.partition('static UIViewController *ks999_speedTipOwner(')[2].partition('// Resolve only')[0]
+        self.assertIn('if (root)', resolver)
+        self.assertIn('if (root.selectedVC != page) return nil;', resolver)
+        self.assertLess(resolver.index('return root;'), resolver.index('page.navigationController'))
+        for token in ('page.parentViewController == nav', 'nav.topViewController == page',
+                      'nav.visibleViewController == page', 'nav.presentedViewController',
+                      'page.presentedViewController', 'KS999SpeedTipNavigationSelected('):
+            self.assertIn(token, resolver)
+        for token in ('ks999_speedTipOwner(page)', 'owner.viewIfLoaded', 'rootView.window != window',
+                      '[pageView isDescendantOfView:rootView]', 'b.owner = owner;', 'a.owner == b.owner'):
+            self.assertIn(token, IMPL)
+        self.assertNotIn('!root || root.selectedVC != page', IMPL)
+
     def test_toggle_restores_only_owned_clear_and_refresh_is_idempotent(self):
         self.assertIn('ks999_refreshSpeedTipBackgrounds();', BAR)
         self.assertIn('KS999SpeedTipMayRestore(state.ownsClear, currentClear, state.hasNativeColor, samePhysical)', IMPL)
