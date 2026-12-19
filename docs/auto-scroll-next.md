@@ -2,11 +2,12 @@
 
 ## 使用与范围
 
-- 独立开关默认关闭，设置只保存 KS999 自己的 `com.ygxmm.ks999.auto_scroll_next`。
-- 开启代表对当前原生模块实例的两个切换标志授权；不改快手全局自动播放设置或系统音量。
-- 全部视频页（首页 Tab、发现、精选、关注、同城、详情、广告详情）各自的原生模块实例都会同步：装配 `loadComponents:` 之后，以及 `updateWithFeed:`、`enableSwitchNextWithFeed:`、`videoPlayingStatusChanged:feed:`、`ksgr_itemDidChange:`、`observeStatusEvents` 五个原生入口。不是只对精选页生效。
-- 一次授权失败（例如模块 manager 尚未接线完成时 setter 抛异常）会保留该标志为未完成状态，下一次原生回调继续重试；已经成功写入（Applied）的标志在原生取消后不会被抢回。
-- 原生 Feed 资格、播放完成、降级/disabled、后台/面板/取消等判定继续生效。没有定时模拟滑动、逐帧滚动 Hook 或强制每条播放改写。
+- 独立开关默认关闭。开启后，KS999 自己的 `auto_scroll_next` 开关还会让每次被调用的 normal-screen 自动播放 permission gate 对普通视频页 `KSTabBarNewSlideFeedViewController`、广告视频页 `KSAdTabBarFeedViewController` 与广告预测 actor `KSAdPredictToNextActor` 返回 `YES`。关态逐次 `%orig`，保留快手原 gate 结果。这只授予 permission，不会自行启动播放或翻页。
+- 此独立开关仅保存 KS999 自己的 `com.ygxmm.ks999.auto_scroll_next`；不写快手 `KSSlideFeedBrowsingConfig`/全局偏好，也不改系统音量。
+- 视频页原生模块实例仍按原路径同步两个切换标志：装配 `loadComponents:` 之后，以及 `updateWithFeed:`、`enableSwitchNextWithFeed:`、`videoPlayingStatusChanged:feed:`、`ksgr_itemDidChange:`、`observeStatusEvents` 五个原生入口。不是只对精选页生效。
+- 三类 gate 的类、`enableAutoPlayNextInNormalScreen` 实例 selector 与 `B16@0:8` ABI 均须通过同一安装预检；缺少任何一个必要类/签名时整个 `KS999AutoScrollNextEntry` 安全不安装。
+- 一次标志授权失败（例如模块 manager 尚未接线完成时 setter 抛异常）会保留该标志为未完成状态，下一次原生回调继续重试；已经成功写入（Applied）的标志在原生取消后不会被抢回。
+- native `p_tryAutoPlayNext:`、其余原生 should/feed eligibility、播放完成、降级/disabled、后台/面板/取消等判定及实际 next/slide 逻辑继续生效。没有改这些下游 selector，没有定时模拟滑动、逐帧滚动 Hook 或强制每条播放改写。
 
 ## 单一装配与状态归属
 
@@ -18,6 +19,6 @@
 
 ## 证据与未验项
 
-本轮只读证据对应快手 14.11.20 / build10129，PID8629：当前精选页旧 initializer=nil、旧 modules=[]，Groot 持有174个组件。已核原生装配/初始化桥/退出链；切页事件窗口未触发重新装配，不作为新功能运行通过证据。
+本轮所依目标声明来自快手 14.11.20 / build10129 classdump，三类均声明实例 `-enableAutoPlayNextInNormalScreen`；普通页的运行时 selector/ABI 及 gate 开启时真实原生 `p_tryAutoPlayNext:` 返回 true 已在 PID62567 的临时、未写 flags 探针中观察。探针两次令 gate 假值变真，两次对应原生 `p_tryAutoPlayNext:` 返回假变真；38 秒观察内未见真实 `slideToNextItem`，因此不声称自然翻页通过。探针 unload/detach/shutdown 均成功；该临时运行证据不是本次源码候选的部署证据。
 
-主机测试执行实际生产 C 策略24用例（12状态、12装配），其它合同/解析器测试是源码检查或独立模型。CI 原生构建、正式安装和实际自动翻页需分别核验；未安装新包前不能称真机功能已通过。
+当前源码专项测试执行生产 C 策略25用例（13 flags、12装配），并以实际三个 Hook 方法体降阶成 C 跑12项开关/原生返回真值组合；其它检查是源码合同。此类测试不执行 Logos 派发/Objective-C 运行时，三类设备端广告路径、原生后续 eligibility 与自然换页仍待目标包验收。CI 原生构建、正式安装与实际自动翻页分别待核；未安装新包前不能称源码修复已真机通过。

@@ -7,9 +7,10 @@
 
 /*
  * Kuaishou 14.11.20 / build 10129 native module assembly and transition sync.
- * Native feed completion, prompt eligibility and feed policy remain authoritative.
- * This optional layer only owns the two per-instance TipsManager flags while
- * its independent preference is enabled; it never synthesizes playback/swipes.
+ * Native feed completion, prompt eligibility and navigation remain authoritative.
+ * This optional layer authorizes the two per-instance TipsManager flags and,
+ * while enabled, grants only the normal-screen permission gate on the three
+ * validated page/actor classes; it never synthesizes playback/swipes.
  */
 static BOOL ks999_autoScrollNextHasEncoding(Class cls, SEL selector,
                                               BOOL classMethod,
@@ -517,11 +518,41 @@ static void ks999_autoScrollNextSyncAdopted(id owner,
 }
 
 %end
+
+/* This is deliberately only the native permission predicate. When our own
+ * switch is ON the native normal-screen gate is granted; when OFF the exact
+ * native result is returned. Subsequent eligibility and actual feed
+ * navigation remain entirely in Kuaishou.
+ */
+%hook KS999AutoScrollNextNormalVideoPage
+- (BOOL)enableAutoPlayNextInNormalScreen {
+    if (ks999_isAutoScrollNextEnabled()) return YES;
+    return %orig;
+}
+%end
+
+%hook KS999AutoScrollNextAdVideoPage
+- (BOOL)enableAutoPlayNextInNormalScreen {
+    if (ks999_isAutoScrollNextEnabled()) return YES;
+    return %orig;
+}
+%end
+
+%hook KS999AutoScrollNextAdPredictActor
+- (BOOL)enableAutoPlayNextInNormalScreen {
+    if (ks999_isAutoScrollNextEnabled()) return YES;
+    return %orig;
+}
+%end
 %end
 
 static BOOL ks999_installAutoScrollNextMethodGate(Class componentManagerClass,
-                                                 Class moduleClass) {
-    if (!componentManagerClass || !moduleClass || !ks999_autoScrollNextTipsClass ||
+                                                 Class moduleClass,
+                                                 Class normalVideoClass,
+                                                 Class adVideoClass,
+                                                 Class adPredictActorClass) {
+    if (!componentManagerClass || !moduleClass || !normalVideoClass || !adVideoClass ||
+        !adPredictActorClass || !ks999_autoScrollNextTipsClass ||
         !ks999_autoScrollNextControllerClass || !ks999_autoScrollNextItemClass) return NO;
     KS999AutoScrollNextInterface *moduleInterface =
         ks999_autoScrollNextModuleInterface(moduleClass);
@@ -539,7 +570,13 @@ static BOOL ks999_installAutoScrollNextMethodGate(Class componentManagerClass,
                sel_registerName("updateWithFeed:loopCount:playTime:totalDuration:"),
                NO, "v48@0:8@16q24d32d40") &&
            ks999_autoScrollNextHasEncoding(moduleClass,
-               sel_registerName("enableSwitchNextWithFeed:"), NO, "B24@0:8@16");
+               sel_registerName("enableSwitchNextWithFeed:"), NO, "B24@0:8@16") &&
+           ks999_autoScrollNextHasEncoding(normalVideoClass,
+               sel_registerName("enableAutoPlayNextInNormalScreen"), NO, "B16@0:8") &&
+           ks999_autoScrollNextHasEncoding(adVideoClass,
+               sel_registerName("enableAutoPlayNextInNormalScreen"), NO, "B16@0:8") &&
+           ks999_autoScrollNextHasEncoding(adPredictActorClass,
+               sel_registerName("enableAutoPlayNextInNormalScreen"), NO, "B16@0:8");
 }
 
 BOOL ks999_installAutoScrollNextHooks(void) {
@@ -548,15 +585,22 @@ BOOL ks999_installAutoScrollNextHooks(void) {
     @try {
         Class componentManagerClass = objc_lookUpClass("KSGRComponentManager");
         Class moduleClass = objc_lookUpClass("KSGRKwaiAutoSwitchNextModule");
+        Class normalVideoClass = objc_lookUpClass("KSTabBarNewSlideFeedViewController");
+        Class adVideoClass = objc_lookUpClass("KSAdTabBarFeedViewController");
+        Class adPredictActorClass = objc_lookUpClass("KSAdPredictToNextActor");
         ks999_autoScrollNextControllerClass = objc_lookUpClass("KSGRKwaiController");
         ks999_autoScrollNextItemClass = objc_lookUpClass("KSGrootComponentItem");
         ks999_autoScrollNextTipsClass = objc_lookUpClass("KSGRKwaiAutoSwitchNextTipsManager");
-        if (!ks999_installAutoScrollNextMethodGate(componentManagerClass, moduleClass)) return NO;
+        if (!ks999_installAutoScrollNextMethodGate(componentManagerClass, moduleClass,
+                normalVideoClass, adVideoClass, adPredictActorClass)) return NO;
         ks999_autoScrollNextComponentManagerClass = componentManagerClass;
         ks999_autoScrollNextModuleClass = moduleClass;
         %init(KS999AutoScrollNextEntry,
               KS999KwaiAutoScrollNextComponentManager = componentManagerClass,
-              KS999KwaiAutoSwitchNextModule = moduleClass);
+              KS999KwaiAutoSwitchNextModule = moduleClass,
+              KS999AutoScrollNextNormalVideoPage = normalVideoClass,
+              KS999AutoScrollNextAdVideoPage = adVideoClass,
+              KS999AutoScrollNextAdPredictActor = adPredictActorClass);
         installed = YES;
         return YES; // Registration only; native gates and lifecycle stay authoritative.
     } @catch (__unused NSException *exception) {

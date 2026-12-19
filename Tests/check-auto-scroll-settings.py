@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""UI/source + native-loader wiring contracts; host executes production C policy.
+"""UI/loader/permission source contracts + host production C policy coverage.
 
-Objective-C/ARC/exception behavior and UIKit/device lifecycle are not executed.
+Permission hook bodies are lowered to C with a stub %orig for their truth table;
+Logos dispatch, Objective-C/ARC/exceptions and device lifecycle are not executed.
 """
 from pathlib import Path
 import os
@@ -268,6 +269,126 @@ class AutoScrollSettingsContracts(unittest.TestCase):
         self.assertIn('"serviceBus"', collections)
         self.assertIn('"allServicesDict"', collections)
         self.assertIn("isKindOfClass:[NSDictionary class]", collections)
+
+
+class NormalScreenPermissionGateContracts(unittest.TestCase):
+    targets = (
+        ("KSTabBarNewSlideFeedViewController", "KS999AutoScrollNextNormalVideoPage", "normalVideoClass"),
+        ("KSAdTabBarFeedViewController", "KS999AutoScrollNextAdVideoPage", "adVideoClass"),
+        ("KSAdPredictToNextActor", "KS999AutoScrollNextAdPredictActor", "adPredictActorClass"),
+    )
+
+    def permission_bodies(self):
+        entry = HOOK[HOOK.index("%group KS999AutoScrollNextEntry"):
+                     HOOK.index("static BOOL ks999_installAutoScrollNextMethodGate(")]
+        methods = []
+        for native_class, hook_alias, _ in self.targets:
+            section = re.search(rf"%hook {hook_alias}\b([\s\S]*?)%end", entry)
+            self.assertIsNotNone(section, f"missing permission hook for {native_class}")
+            methods.append(body(section.group(1), "- (BOOL)enableAutoPlayNextInNormalScreen"))
+        return methods
+
+    def test_all_three_permission_hooks_only_override_the_enabled_call(self):
+        self.assertEqual(HOOK.count("- (BOOL)enableAutoPlayNextInNormalScreen"), 3)
+        for method in self.permission_bodies():
+            self.assertEqual(
+                " ".join(method.split()),
+                "if (ks999_isAutoScrollNextEnabled()) return YES; return %orig;",
+            )
+        # Keep every downstream native eligibility/next decision and all globals.
+        self.assertNotRegex(
+            HOOK,
+            r"p_tryAutoPlayNext|shouldAutoPlayNext|slideToNextItem|KSSlideFeedBrowsingConfig|NSUserDefaults",
+        )
+        self.assertNotRegex(
+            HOOK,
+            r"\b(?:setAutoPlay|setAutoplay|setSystemVolume|setOutputVolume)\s*:|"
+            r"NSTimer|dispatch_after|setContentOffset:|scrollRectToVisible:",
+        )
+        selectors = re.findall(r"^-\s*\(\w+\)\s*(\w+)", HOOK, re.MULTILINE)
+        self.assertEqual(len(selectors), 9)
+        self.assertEqual(set(selectors), {
+            "loadComponents", "updateWithFeed", "enableSwitchNextWithFeed",
+            "videoPlayingStatusChanged", "ksgr_itemDidChange", "observeStatusEvents",
+            "enableAutoPlayNextInNormalScreen",
+        })
+
+    def test_three_class_abis_are_mandatory_before_the_single_group_init(self):
+        gate = body(HOOK, "static BOOL ks999_installAutoScrollNextMethodGate(")
+        install = body(HOOK, "BOOL ks999_installAutoScrollNextHooks(")
+        self.assertEqual(install.count("%init("), 1)
+        preflight, registration = install.split("%init(KS999AutoScrollNextEntry,", 1)
+        for native_class, hook_alias, variable in self.targets:
+            with self.subTest(native_class=native_class):
+                self.assertIn(f'Class {variable} = objc_lookUpClass("{native_class}");', preflight)
+                self.assertRegex(gate, rf"!{variable}\b")
+                self.assertRegex(
+                    gate,
+                    rf"ks999_autoScrollNextHasEncoding\(\s*{variable},\s*"
+                    r'sel_registerName\("enableAutoPlayNextInNormalScreen"\),\s*NO,\s*"B16@0:8"\)',
+                )
+                self.assertIn(f"{hook_alias} = {variable}", registration)
+        self.assertRegex(
+            preflight,
+            r"if\s*\(!ks999_installAutoScrollNextMethodGate\(componentManagerClass,\s*moduleClass,\s*"
+            r"normalVideoClass,\s*adVideoClass,\s*adPredictActorClass\)\)\s*return NO;",
+        )
+
+    def test_source_lowered_gate_truth_table_preserves_both_native_off_results(self):
+        methods = self.permission_bodies()
+        compiler = shutil.which(os.environ.get("CC", "cc"))
+        self.assertIsNotNone(compiler, "a host C compiler is required for source-lowered gate coverage")
+        # Execute the actual two-line hook bodies with ONLY %orig lowered to a
+        # counted stub. This checks the branch, not Logos/runtime dispatch/ABI.
+        source = """
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+typedef bool BOOL;
+#define YES true
+static BOOL enabled, nativeValue;
+static unsigned origCalls;
+static BOOL ks999_isAutoScrollNextEnabled(void) { return enabled; }
+static BOOL native_permission(void) { ++origCalls; return nativeValue; }
+"""
+        source += "\n".join(
+            f"static BOOL gate_{index}(void) {{" + method.replace("%orig", "native_permission()") + "}"
+            for index, method in enumerate(methods)
+        )
+        source += "\nint main(void) {\n    BOOL (*gates[])(void) = {"
+        source += ", ".join(f"gate_{index}" for index in range(len(methods)))
+        source += """};
+    unsigned cases = 0;
+    for (unsigned i = 0; i < sizeof(gates) / sizeof(gates[0]); ++i) {
+        for (unsigned on = 0; on < 2; ++on) {
+            for (unsigned native = 0; native < 2; ++native) {
+                enabled = on != 0;
+                nativeValue = native != 0;
+                origCalls = 0;
+                assert(gates[i]() == (enabled || nativeValue));
+                assert(origCalls == (enabled ? 0u : 1u));
+                ++cases;
+            }
+        }
+    }
+    assert(cases == 12);
+    puts("12 source-lowered permission truth-table cases passed");
+    return 0;
+}
+"""
+        workspace = Path("/var/minis/workspace")
+        scratch = str(workspace) if workspace.is_dir() else None
+        with tempfile.TemporaryDirectory(prefix="ks999-permission-", dir=scratch) as temp:
+            c_path, executable = Path(temp) / "permission.c", str(Path(temp) / "permission")
+            c_path.write_text(source)
+            compiled = subprocess.run([
+                compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic",
+                str(c_path), "-o", executable,
+            ], text=True, capture_output=True)
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            result = subprocess.run([executable], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("12 source-lowered permission truth-table cases passed", result.stdout)
 
 
 class ProductionPolicyBehavior(unittest.TestCase):
