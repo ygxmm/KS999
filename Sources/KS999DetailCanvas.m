@@ -903,21 +903,26 @@ void ks999_restoreDetailShades(void) {
 }
 
 void ks999_updateDetailBottom(id component,BOOL nativeColors,dispatch_block_t nativeUpdate) {
+    (void)nativeColors; // Native refreshes no longer return the colour lease.
     if (!NSThread.isMainThread) { if (nativeUpdate) nativeUpdate();return; }
     if (ks999_detailBarNativeDepth) { if (nativeUpdate) nativeUpdate();return; }
     KS999DetailBarState *s=objc_getAssociatedObject(component,&ks999_detailBarKey);
     s.updating=YES;
     ks999_detailBarNativeDepth++;
     @try {
-        if (nativeColors) ks999_detailRestoreProperties(s);
-        else if (nativeUpdate) ks999_detailPrepareNativeHidden(s);
+        /* A native colour refresh is NOT an ownership return: it recomputes the
+         * bar backdrop (0.35/0.4 black) while the same owner is still active.
+         * Returning our clear lease there paints the 83pt strip black again.
+         * Only hidden state is handed back; colour is re-cleared afterwards by
+         * the single reconcile path. Real returns happen on switch-off or
+         * page exit through ks999_restoreFollowBrowse. */
+        if (nativeUpdate) ks999_detailPrepareNativeHidden(s);
         if (nativeUpdate) nativeUpdate();
-        // 明确赋色事务采用新基线；普通布局不能清掉让权记录。
-        if (nativeColors) ks999_detailRestoreBar(component);
         if (ks999_detailClass(component,"KSGRMBottomViewComponent")) ks999_detailReconcileBar(component);
     } @finally { ks999_detailBarNativeDepth--;s.updating=NO; }
 }
 void ks999_updateDetailInput(UIView *view,BOOL nativeColors,dispatch_block_t nativeUpdate) {
+    (void)nativeColors; // Same single-owner rule as the bar path.
     if (!NSThread.isMainThread) { if (nativeUpdate) nativeUpdate();return; }
     if (ks999_detailBarNativeDepth) { if (nativeUpdate) nativeUpdate();return; }
     UIView *input=ks999_detailClass(view,"KSTabCommentFakeInputView")?view.superview:view;
@@ -928,10 +933,10 @@ void ks999_updateDetailInput(UIView *view,BOOL nativeColors,dispatch_block_t nat
     s.updating=YES;
     ks999_detailBarNativeDepth++;
     @try {
-        if (nativeColors) ks999_detailRestoreProperties(s);
-        else if (nativeUpdate) ks999_detailPrepareNativeHidden(s);
+        /* Same rule as the bar path: a native colour refresh keeps our clear
+         * lease and is followed by a single re-clear, never a return to black. */
+        if (nativeUpdate) ks999_detailPrepareNativeHidden(s);
         if (nativeUpdate) nativeUpdate();
-        if (nativeColors) ks999_detailRestoreBar(component);
         if (component) ks999_detailReconcileBar(component);
     } @finally { ks999_detailBarNativeDepth--;s.updating=NO; }
 }

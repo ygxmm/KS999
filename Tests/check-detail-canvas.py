@@ -177,7 +177,7 @@ class CanvasContracts(unittest.TestCase):
  def test_native_color_and_layout_are_different_events(self):
   self.assertIn('ks999_updateDetailBottom(self, YES',H)
   self.assertIn('ks999_updateDetailBottom(self, NO',H)
-  self.assertEqual(S.count('else if (nativeUpdate) ks999_detailPrepareNativeHidden(s);'),2)
+  self.assertEqual(S.count('if (nativeUpdate) ks999_detailPrepareNativeHidden(s);'),2)
   self.assertEqual(S.count('@finally { ks999_detailBarNativeDepth--;s.updating=NO; }'),2)
  def test_comment_and_voice_excluded(self):
   idle=part('static BOOL ks999_detailInputIdle(', 'static void ks999_detailReconcileBar(')
