@@ -746,10 +746,9 @@ static KS999FeaturedCommentBinding *ks999_resolveFeaturedFeedBinding(
     UIView *rootView = root.viewIfLoaded;
     UIView *page = owner.viewIfLoaded;
     UIWindow *window = bar.window;
-    /* The home-tab browse page and the featured browse page share the same
-     * table/cell/detail shape; the speed lease must work on either surface. */
-    if ((!ks999_isClass(owner, "KSGRTabBarFeaturedBrowseViewController") &&
-         !ks999_isClass(owner, "KSGRTabBarBrowseViewController")) ||
+    /* KSGRTabBarBrowseViewController is the shared base of every tab video
+     * page, so the speed lease works on all of them, not just featured. */
+    if (!ks999_isClass(owner, "KSGRTabBarBrowseViewController") ||
         !ks999_isClass(bar, "KSCubeRFBottomBarView") ||
         !root || !ks999_isClass(root, "KSCubeRootViewController") || root.boxBarView != bar ||
         !ks999_isClass(table, "KSGRBrowseTableView") || !ks999_isClass(config, "KSSlideBrowseLayoutConfig") ||

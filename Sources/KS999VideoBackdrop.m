@@ -49,14 +49,18 @@ static BOOL ks999_videoBackdropDark(UIColor *color) {
     }
     return a > .5 && r <= .03 && g <= .03 && b <= .03;
 }
+static BOOL ks999_videoBackdropProgressFits(UIView *overlay, UIView *progress);
+
 static UIView *ks999_videoBackdropProgress(UIView *overlay) {
     if (!overlay) return nil;
+    /* Some pages host more than one progress view; only the one glued to the
+     * bottom strip identifies this overlay. Ambiguous fits still fail closed. */
     UIView *match = nil;
     for (UIView *child in overlay.subviews) {
-        if (ks999_videoBackdropIsClass(child, "KSGRMPlayProgressView")) {
-            if (match) return nil;
-            match = child;
-        }
+        if (!ks999_videoBackdropIsClass(child, "KSGRMPlayProgressView")) continue;
+        if (!ks999_videoBackdropProgressFits(overlay, child)) continue;
+        if (match) return nil;
+        match = child;
     }
     return match;
 }
@@ -88,8 +92,11 @@ static BOOL ks999_videoBackdropFacts(UIView *container, BOOL hidden, KS999VideoB
     UIView *backdrop = container.superview;
     UIView *overlay = backdrop.superview;
     f.darkBackdrop = backdrop && ks999_videoBackdropDark(backdrop.backgroundColor);
-    f.overlayProgress = ks999_videoBackdropIsClass(overlay, "KSUnhittableView") &&
-        ks999_videoBackdropProgressFits(overlay, ks999_videoBackdropProgress(overlay));
+    /* Class names of the overlay differ between video surfaces (KSUnhittableView,
+     * detail page overlays); the bottom progress strip plus the black backdrop
+     * are the stable shape, so the class check was removed. */
+    f.overlayProgress = ks999_videoBackdropProgressFits(
+        overlay, ks999_videoBackdropProgress(overlay));
     f.visiblePage = ks999_videoBackdropPageVisible(overlay);
     f.hidden = hidden;
     *out = f;

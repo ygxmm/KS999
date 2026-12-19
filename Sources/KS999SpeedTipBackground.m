@@ -90,11 +90,10 @@ static KS999SpeedTipBinding *ks999_speedTipResolve(UIView *host, BOOL requireSce
         detail.viewIfLoaded != host || (requireScene &&
             (!ks999_speedTipSceneEligible(detail, NO) || detail.presentedViewController))) return nil;
     KS999KwaiSlideBrowse *page = (id)detail.parentViewController;
-    /* The same detail controller is hosted by the home tab browse page and by
-     * the featured browse page; long-press speed on either surface must keep
-     * the video full height. Other feed surfaces share the same table shape. */
-    if ((!ks999_speedTipIsClass(page, "KSGRTabBarFeaturedBrowseViewController") &&
-         !ks999_speedTipIsClass(page, "KSGRTabBarBrowseViewController")) ||
+    /* KSGRTabBarBrowseViewController is the base of every tab video page
+     * (home, featured, gzone recommend, cube); long-press speed must keep the
+     * video full height on all of them. */
+    if (!ks999_speedTipIsClass(page, "KSGRTabBarBrowseViewController") ||
         !page.tableView || detail.layoutConfig != page.layoutConfig) return nil;
     KS999KwaiCubeRoot *root = nil;
     for (UIViewController *p = page.parentViewController; p; p = p.parentViewController) {
