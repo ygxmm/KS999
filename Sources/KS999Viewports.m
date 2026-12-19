@@ -731,7 +731,7 @@ static BOOL ks999_longPressSpeedState(id detail, BOOL *available) {
     return [(KS999KwaiFeaturedDetail *)detail kmpIsBeginLongPressSpeed];
 }
 
-// Resolve the current featured card without changing layout. Every returned
+// Resolve the current video card without changing layout. Every returned
 // field is a physical/logical identity used by both anchor capture and borrow.
 static KS999FeaturedCommentBinding *ks999_resolveFeaturedFeedBinding(
     KS999FeedViewport *record, id *itemOut, unsigned long long *indexOut) {
@@ -746,8 +746,11 @@ static KS999FeaturedCommentBinding *ks999_resolveFeaturedFeedBinding(
     UIView *rootView = root.viewIfLoaded;
     UIView *page = owner.viewIfLoaded;
     UIWindow *window = bar.window;
-    if (!ks999_isClass(owner, "KSGRTabBarFeaturedBrowseViewController") ||
-        !ks999_matchesPage(owner, 5, @"feature") || !ks999_isClass(bar, "KSCubeRFBottomBarView") ||
+    /* The home-tab browse page and the featured browse page share the same
+     * table/cell/detail shape; the speed lease must work on either surface. */
+    if ((!ks999_isClass(owner, "KSGRTabBarFeaturedBrowseViewController") &&
+         !ks999_isClass(owner, "KSGRTabBarBrowseViewController")) ||
+        !ks999_isClass(bar, "KSCubeRFBottomBarView") ||
         !root || !ks999_isClass(root, "KSCubeRootViewController") || root.boxBarView != bar ||
         !ks999_isClass(table, "KSGRBrowseTableView") || !ks999_isClass(config, "KSSlideBrowseLayoutConfig") ||
         !window || bar.window != window || !rootView || rootView.window != window ||
