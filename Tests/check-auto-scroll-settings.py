@@ -159,7 +159,7 @@ class AutoScrollSettingsContracts(unittest.TestCase):
         self.assertNotIn("BlockedUnverifiedAssembly", POLICY)
         self.assertNotIn("BLOCKED", HOOK)
         adopted = body(HOOK, "static void ks999_autoScrollNextSyncAdopted(")
-        self.assertIn("ks999_autoScrollNextSyncNativeModule(module);", adopted)
+        self.assertIn("ks999_autoScrollNextSyncNativeModule(module, NO);", adopted)
         self.assertIn("binding.moduleContext != moduleContext", adopted)
         self.assertIn("targetContext == moduleContext", adopted)
         self.assertNotIn("services.allValues", adopted) # Old-owner service is not ours to configure.
@@ -175,6 +175,10 @@ class AutoScrollSettingsContracts(unittest.TestCase):
             "moduleInterface->valid", "managerInterface->valid",
         ):
             self.assertIn(contract, gate)
+        module = body(HOOK, "static KS999AutoScrollNextInterface *ks999_autoScrollNextModuleInterface(")
+        self.assertIn('sel_registerName("currentFeed")', module)
+        self.assertIn("interface->feedSelector", module)
+        self.assertIn('"@16@0:8"', module)
         manager = body(HOOK, "static KS999AutoScrollNextInterface *ks999_autoScrollNextManagerInterface(")
         for contract in (
             "objc_getAssociatedObject(cls,", "objc_setAssociatedObject(cls,",
@@ -216,6 +220,39 @@ class AutoScrollSettingsContracts(unittest.TestCase):
         self.assertIn("flag->write = KS999AutoScrollNextEnableUncertain;", POLICY)
         self.assertIn("if (enabled && s->enabledPeriod && s->activationOK) return true;", POLICY)
 
+    def test_post_orig_item_change_rearms_only_on_verified_logical_feed_id(self):
+        method = body(HOOK, "- (void)ksgr_itemDidChange:")
+        self.assertEqual(method.count("%orig"), 1)
+        self.assertEqual(method.count("ks999_autoScrollNextSyncNativeModule("), 1)
+        self.assertLess(method.index("%orig;"),
+                        method.index("ks999_autoScrollNextSyncNativeModule(self, YES);"))
+        self.assertIn("@try", method)
+        self.assertIn("@catch (__unused NSException *exception)", method)
+
+        identity = body(HOOK, "static NSString *ks999_autoScrollNextReadStringIdentity(")
+        self.assertIn('"@16@0:8"', identity)
+        self.assertIn("isKindOfClass:[NSString class]", identity)
+        self.assertIn("length] == 0", identity)
+        feed_ids = body(HOOK, "static NSString *ks999_autoScrollNextReadFeedID(")
+        self.assertIn('sel_registerName("currentFeed")', HOOK)
+        self.assertIn('moduleInterface->feedSelector', feed_ids)
+        self.assertIn('moduleFeed, "feedIdString"', feed_ids)
+        self.assertNotIn('"currentFeedIdString"', HOOK)
+        self.assertIn('"feedIdString"', feed_ids)
+        self.assertIn('[moduleID isEqualToString:managerID]', feed_ids)
+
+        sync = body(HOOK, "static BOOL ks999_autoScrollNextSyncNativeModule(")
+        self.assertIn("if (enabled && isCurrent && allowFeedRearm)", sync)
+        self.assertRegex(sync, r"ks999_autoScrollNextPolicyRebind\(\s*&binding->policy,\s*identitiesValid,\s*identitiesMatch,\s*identityChanged\)")
+        self.assertLess(sync.index("ks999_autoScrollNextPolicyRebind("),
+                        sync.index("ks999_autoScrollNextSyncBinding(binding, liveManager"))
+        self.assertIn("@property (nonatomic, copy) NSString *feedID;", HOOK)
+        self.assertNotIn("feedIdentity", HOOK + POLICY)
+
+        rebind = body(POLICY, "static inline bool ks999_autoScrollNextPolicyRebind(")
+        for guard in ("!identitiesValid", "!identitiesMatch", "!identityChanged", "s->synchronizing"):
+            self.assertIn(guard, rebind)
+
     def test_exception_containment_and_exactly_once_orig_are_source_contracts_only(self):
         sync = body(HOOK, "static BOOL ks999_autoScrollNextSyncNativeModule(")
         self.assertLess(sync.index("@try"), sync.index("ks999_autoScrollNextTagModule(module)"))
@@ -233,7 +270,7 @@ class AutoScrollSettingsContracts(unittest.TestCase):
         ):
             method = body(HOOK, signature)
             self.assertEqual(method.count("%orig"), 1)
-            self.assertLess(method.index("ks999_autoScrollNextSyncNativeModule(self);"),
+            self.assertLess(method.index("ks999_autoScrollNextSyncNativeModule(self, NO);"),
                             method.index(invocation))
             self.assertNotRegex(method, r"@try|@catch") # Native exceptions propagate.
         loader = body(HOOK, "- (void)loadComponents:(id)items")
@@ -407,8 +444,8 @@ class ProductionPolicyBehavior(unittest.TestCase):
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             result = subprocess.run([executable], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(len(re.findall(r"^PASS ", result.stdout, re.MULTILINE)), 25)
-            self.assertIn("25 production-policy cases passed (13 flags + 12 assembly)", result.stdout)
+            self.assertEqual(len(re.findall(r"^PASS ", result.stdout, re.MULTILINE)), 29)
+            self.assertIn("29 production-policy cases passed (17 flags/feed + 12 assembly)", result.stdout)
 
     def test_native_failure_cleanup_has_real_production_policy_coverage(self):
         # The host test above calls the SAME begin/end/decision helpers as the

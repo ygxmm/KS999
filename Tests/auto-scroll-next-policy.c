@@ -121,6 +121,73 @@ static void manager_a_never_writes_b(void) {
     assert(syncPolicy(&aPolicy, &a, false));
 }
 
+static void unchanged_feed_cancel_remains_off(void) {
+    KS999AutoScrollNextPolicy policy = {0};
+    Native native = {0};
+    assert(syncPolicy(&policy, &native, true));
+    native.values[0] = native.values[1] = false; // Explicit same-feed native cancel.
+    unsigned writes = native.writes;
+    assert(!ks999_autoScrollNextPolicyRebind(&policy, true, true, false));
+    assert(syncPolicy(&policy, &native, true));
+    assert(!native.values[0] && !native.values[1]);
+    assert(native.writes == writes); // Stable ON does not reacquire canceled flags.
+    assert(syncPolicy(&policy, &native, false));
+    assert(!native.values[0] && !native.values[1]);
+    assert(native.writes == writes);
+}
+
+static void verified_feed_change_uses_fresh_live_baseline(void) {
+    KS999AutoScrollNextPolicy policy = {0};
+    Native native = {0};
+    assert(syncPolicy(&policy, &native, true));
+    native.values[0] = true;  // New feed's live native baseline differs from old.
+    native.values[1] = false;
+    unsigned writes = native.writes;
+    assert(ks999_autoScrollNextPolicyRebind(&policy, true, true, true));
+    assert(policy.managerIdentity == &native); // Feed rebind keeps manager ownership.
+    assert(syncPolicy(&policy, &native, true));
+    assert(native.values[0] && native.values[1]);
+    assert(native.writes == writes + 1); // Only the missing false flag is enabled.
+    assert(policy.flags[0].observed && policy.flags[0].original);
+    assert(policy.flags[0].write == KS999AutoScrollNextClean);
+    assert(policy.flags[1].observed && !policy.flags[1].original);
+    assert(policy.flags[1].write == KS999AutoScrollNextApplied);
+    assert(syncPolicy(&policy, &native, false));
+    assert(native.values[0] && !native.values[1]); // Restore only new-feed baseline.
+}
+
+static void invalid_or_ambiguous_feed_identity_cannot_rebind(void) {
+    KS999AutoScrollNextPolicy policy = {0};
+    Native native = {0};
+    assert(syncPolicy(&policy, &native, true));
+    KS999AutoScrollNextPolicy saved = policy;
+    native.values[0] = native.values[1] = false;
+    unsigned writes = native.writes;
+    assert(!ks999_autoScrollNextPolicyRebind(&policy, false, true, true));
+    assert(!ks999_autoScrollNextPolicyRebind(&policy, true, false, true));
+    assert(!ks999_autoScrollNextPolicyRebind(&policy, true, true, false));
+    assert(memcmp(&saved, &policy, sizeof saved) == 0);
+    assert(syncPolicy(&policy, &native, true));
+    assert(!native.values[0] && !native.values[1]);
+    assert(native.writes == writes); // Invalid/mismatched/same IDs preserve cancel.
+}
+
+static void rebound_policy_keeps_manager_and_off_restore_scope(void) {
+    KS999AutoScrollNextPolicy policy = {0};
+    Native a = {0}, b = {0};
+    assert(syncPolicy(&policy, &a, true));
+    a.values[0] = true;  // New feed native baseline.
+    a.values[1] = false;
+    assert(ks999_autoScrollNextPolicyRebind(&policy, true, true, true));
+    assert(syncPolicy(&policy, &a, true));
+    KS999AutoScrollNextPolicy saved = policy;
+    assert(!syncPolicy(&policy, &b, false)); // A's policy cannot touch B.
+    assert(memcmp(&saved, &policy, sizeof saved) == 0);
+    assert(b.reads == 0 && b.writes == 0);
+    assert(syncPolicy(&policy, &a, false));
+    assert(a.values[0] && !a.values[1]); // OFF restores only new-feed baseline.
+}
+
 /* A partially activated period must finish on the next sync. An Applied flag
  * that native cancelled in the meantime is never reacquired; only the unsettled
  * flag is retried. Once activation succeeds the period is stable again.
@@ -420,6 +487,10 @@ int main(void) {
     RUN(stable_on_preserves_native_cancel);
     RUN(off_edits_create_fresh_on_baseline);
     RUN(manager_a_never_writes_b);
+    RUN(unchanged_feed_cancel_remains_off);
+    RUN(verified_feed_change_uses_fresh_live_baseline);
+    RUN(invalid_or_ambiguous_feed_identity_cannot_rebind);
+    RUN(rebound_policy_keeps_manager_and_off_restore_scope);
     RUN(failed_activation_retries_unsettled_flag);
     RUN(failed_read_is_retried_next_sync);
     RUN(failed_return_keeps_only_dirty_field);
@@ -440,6 +511,6 @@ int main(void) {
     RUN(reservation_cleanup_is_safe_after_native_failure);
     RUN(reservation_cleanup_is_safe_after_preparation_failure);
     RUN(replacement_owner_respects_same_context_service_and_pending);
-    puts("25 production-policy cases passed (13 flags + 12 assembly); ObjC/runtime lifecycle not executed");
+    puts("29 production-policy cases passed (17 flags/feed + 12 assembly); ObjC/runtime lifecycle not executed");
     return 0;
 }

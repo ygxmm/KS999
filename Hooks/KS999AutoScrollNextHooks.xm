@@ -34,6 +34,7 @@ typedef void (*KS999AutoScrollNextSetterIMP)(id, SEL, BOOL);
 @public
     Class receiverClass;
     SEL managerSelector;
+    SEL feedSelector;
     SEL getters[KS999AutoScrollNextFlagCount];
     SEL setters[KS999AutoScrollNextFlagCount];
     BOOL valid;
@@ -47,6 +48,7 @@ typedef void (*KS999AutoScrollNextSetterIMP)(id, SEL, BOOL);
     KS999AutoScrollNextPolicy policy;
 }
 @property (nonatomic, weak) id manager;
+@property (nonatomic, copy) NSString *feedID;
 @property (nonatomic, strong) KS999AutoScrollNextInterface *interface;
 @end
 @implementation KS999AutoScrollNextBinding
@@ -101,8 +103,11 @@ static KS999AutoScrollNextInterface *ks999_autoScrollNextModuleInterface(Class c
             interface = [KS999AutoScrollNextInterface new];
             interface->receiverClass = cls;
             interface->managerSelector = sel_registerName("manager");
+            interface->feedSelector = sel_registerName("currentFeed");
             interface->valid = ks999_autoScrollNextHasEncoding(
-                cls, interface->managerSelector, NO, "@16@0:8");
+                cls, interface->managerSelector, NO, "@16@0:8") &&
+                ks999_autoScrollNextHasEncoding(
+                cls, interface->feedSelector, NO, "@16@0:8");
             objc_setAssociatedObject(cls, &ks999_autoScrollNextModuleInterfaceKey,
                                      interface, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
@@ -199,12 +204,59 @@ static BOOL ks999_autoScrollNextSyncBinding(KS999AutoScrollNextBinding *binding,
     return ks999_autoScrollNextPolicySync(&binding->policy, enabled, &io);
 }
 
+/* Logical feed identity is deliberately separate from manager/feed object
+ * identity. Both logical-ID getters must have the validated object-return ABI,
+ * return nonempty NSStrings, and agree before the adapter accepts a boundary.
+ * Callers contain all enhancement exceptions; invalid/mismatched IDs fail closed.
+ */
+static NSString *ks999_autoScrollNextReadStringIdentity(id object, const char *name) {
+    @try {
+        SEL selector = sel_registerName(name);
+        if (!object || !ks999_autoScrollNextHasEncoding(
+                object_getClass(object), selector, NO, "@16@0:8")) return nil;
+        id value = ((KS999AutoScrollNextManagerIMP)objc_msgSend)(object, selector);
+        if (![value isKindOfClass:[NSString class]] ||
+            [(NSString *)value length] == 0) return nil;
+        return [(NSString *)value copy];
+    } @catch (__unused NSException *exception) {
+        return nil;
+    }
+}
+
+static NSString *ks999_autoScrollNextReadFeedID(id module, id manager,
+                                                 BOOL *identitiesValid,
+                                                 BOOL *identitiesMatch) {
+    if (identitiesValid) *identitiesValid = NO;
+    if (identitiesMatch) *identitiesMatch = NO;
+    @try {
+        KS999AutoScrollNextInterface *moduleInterface =
+            ks999_autoScrollNextModuleInterface(object_getClass(module));
+        if (!moduleInterface || !moduleInterface->valid) return nil;
+        id moduleFeed = ((KS999AutoScrollNextManagerIMP)objc_msgSend)(
+            module, moduleInterface->feedSelector);
+        NSString *moduleID = ks999_autoScrollNextReadStringIdentity(
+            moduleFeed, "feedIdString");
+        NSString *managerID = ks999_autoScrollNextReadStringIdentity(
+            manager, "feedIdString");
+        BOOL valid = moduleID != nil && managerID != nil;
+        BOOL match = valid && [moduleID isEqualToString:managerID];
+        if (identitiesValid) *identitiesValid = valid;
+        if (identitiesMatch) *identitiesMatch = match;
+        return match ? moduleID : nil;
+    } @catch (__unused NSException *exception) {
+        return nil;
+    }
+}
+
 /* The only state/restore path. Manager identity is a weak live binding; each
  * OFF completes compare-before-return work on that exact manager. A replacement
  * gets a fresh policy, and retired managers never lend their snapshot to it.
+ * Only the post-%orig item-change boundary can rearm a same-manager policy, and
+ * only for two valid, matching logical IDs different from the remembered ID.
  * No enhancement exception is allowed to cross into the native hook body.
  */
-static BOOL ks999_autoScrollNextSyncNativeModule(id module) {
+static BOOL ks999_autoScrollNextSyncNativeModule(id module,
+                                                  BOOL allowFeedRearm) {
     @try {
         if (!module) return NO;
         @synchronized (module) {
@@ -243,6 +295,17 @@ static BOOL ks999_autoScrollNextSyncNativeModule(id module) {
                     }
                     BOOL isCurrent = liveManager == manager;
                     if (isCurrent) current = binding;
+                    if (enabled && isCurrent && allowFeedRearm) {
+                        BOOL identitiesValid = NO, identitiesMatch = NO;
+                        NSString *feedID = ks999_autoScrollNextReadFeedID(
+                            module, liveManager, &identitiesValid, &identitiesMatch);
+                        BOOL identityChanged = feedID && binding.feedID &&
+                            ![feedID isEqualToString:binding.feedID];
+                        if (ks999_autoScrollNextPolicyRebind(
+                                &binding->policy, identitiesValid, identitiesMatch,
+                                identityChanged))
+                            binding.feedID = feedID;
+                    }
                     if (!ks999_autoScrollNextSyncBinding(binding, liveManager,
                                                          enabled && isCurrent)) ok = NO;
                     if ((!enabled || !isCurrent) &&
@@ -253,6 +316,10 @@ static BOOL ks999_autoScrollNextSyncNativeModule(id module) {
                 if (enabled && manager && !current) {
                     KS999AutoScrollNextBinding *binding = [KS999AutoScrollNextBinding new];
                     binding.manager = manager;
+                    BOOL identitiesValid = NO, identitiesMatch = NO;
+                    NSString *feedID = ks999_autoScrollNextReadFeedID(
+                        module, manager, &identitiesValid, &identitiesMatch);
+                    if (identitiesValid && identitiesMatch) binding.feedID = feedID;
                     /* Publish before the first setter: even a partial update
                      * remains reachable by the next OFF/manager replacement.
                      */
@@ -448,7 +515,7 @@ static void ks999_autoScrollNextSyncAdopted(id owner,
             if ([module isKindOfClass:ks999_autoScrollNextModuleClass] &&
                 ks999_autoScrollNextReadObject(module, "context", &targetContext) &&
                 targetContext == moduleContext)
-                ks999_autoScrollNextSyncNativeModule(module);
+                ks999_autoScrollNextSyncNativeModule(module, NO);
         }
     } @catch (__unused NSException *exception) {
         // Post-adoption enhancement failure does not change native completion.
@@ -487,12 +554,12 @@ static void ks999_autoScrollNextSyncAdopted(id owner,
 
 - (void)updateWithFeed:(id)feed loopCount:(long long)loopCount
               playTime:(double)playTime totalDuration:(double)totalDuration {
-    ks999_autoScrollNextSyncNativeModule(self);
+    ks999_autoScrollNextSyncNativeModule(self, NO);
     %orig(feed, loopCount, playTime, totalDuration);
 }
 
 - (BOOL)enableSwitchNextWithFeed:(id)feed {
-    ks999_autoScrollNextSyncNativeModule(self);
+    ks999_autoScrollNextSyncNativeModule(self, NO);
     return %orig(feed);
 }
 
@@ -503,17 +570,21 @@ static void ks999_autoScrollNextSyncAdopted(id owner,
  * is ever written; OFF restores are untouched.
  */
 - (void)videoPlayingStatusChanged:(BOOL)playing feed:(id)feed {
-    ks999_autoScrollNextSyncNativeModule(self);
+    ks999_autoScrollNextSyncNativeModule(self, NO);
     %orig;
 }
 
 - (void)ksgr_itemDidChange:(id)item {
-    ks999_autoScrollNextSyncNativeModule(self);
     %orig;
+    @try {
+        ks999_autoScrollNextSyncNativeModule(self, YES);
+    } @catch (__unused NSException *exception) {
+        // Feed-ID probing/rearming is optional and never alters native results.
+    }
 }
 
 - (void)observeStatusEvents {
-    ks999_autoScrollNextSyncNativeModule(self);
+    ks999_autoScrollNextSyncNativeModule(self, NO);
     %orig;
 }
 

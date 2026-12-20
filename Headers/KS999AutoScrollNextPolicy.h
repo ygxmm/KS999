@@ -34,6 +34,22 @@ typedef struct {
     KS999AutoScrollNextFlag flags[KS999AutoScrollNextFlagCount];
 } KS999AutoScrollNextPolicy;
 
+/* Start a fresh authorization period only when the adapter has two valid,
+ * matching logical feed IDs and proves that they differ from the binding's
+ * remembered ID. Preserve manager identity and discard every prior-feed
+ * snapshot so the next ON sync reads current live native flags. */
+static inline bool ks999_autoScrollNextPolicyRebind(
+    KS999AutoScrollNextPolicy *s, bool identitiesValid,
+    bool identitiesMatch, bool identityChanged) {
+    if (!s || !identitiesValid || !identitiesMatch || !identityChanged ||
+        s->synchronizing) return false;
+    s->enabledPeriod = false;
+    s->activationOK = false;
+    for (unsigned i = 0; i < KS999AutoScrollNextFlagCount; ++i)
+        s->flags[i] = (KS999AutoScrollNextFlag){0};
+    return true;
+}
+
 typedef struct {
     const void *managerIdentity;
     void *context;
