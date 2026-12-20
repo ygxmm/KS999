@@ -15,7 +15,7 @@
 
 构造前按实际组件、同上下文服务和共享 pending 预约排重，保留其它 Item 的身份与顺序。`%orig` 一次且原生异常不吞；只有增强准备失败时原样透传。关态从未接管时不检查原生集合、不创建描述项。
 
-两个标志共用一条状态写入/恢复路径，按真实 TipsManager 的弱身份分别记录每轮基线及不确定写入。部分 setter 失败仍可在关闭时归还；稳定开启不重写原生取消。同一 manager 仅在 `ksgr_itemDidChange:` 的原生 `%orig` 完成后，且 module.`currentFeedIdString` 与 manager.`feedIdString` 都通过 `@16@0:8` ABI、返回非空 NSString、彼此相等并不同于绑定记忆的 `feedID` 时，才开启新的 feed 授权周期；新周期读取当前原生 flags 建基线，不恢复旧 feed 快照。无效、缺失、不一致或未能证明 ID 变化时不重绑；关态仍按原基线 compare-before-restore。
+两个标志共用一条状态写入/恢复路径，按真实 TipsManager 的弱身份分别记录每轮基线及不确定写入。部分 setter 失败仍可在关闭时归还；稳定开启不重写原生取消。同一 manager 仅在 `ksgr_itemDidChange:` 的原生 `%orig` 完成后，且模块 `currentFeed` 与 manager `feed` 两个 getter 均通过 `@16@0:8` ABI、各自 Feed 的 `feedIdString` 均为非空 NSString 且逻辑 ID 相等，并不同于绑定记忆的 `feedID` 时，才开启新的 feed 授权周期；新周期读取当前原生 flags 建基线，不恢复旧 feed 快照。无效、缺失、不一致或未能证明 ID 变化时不重绑；关态仍按原基线 compare-before-restore。
 
 ## 证据与未验项
 

@@ -125,13 +125,15 @@ static KS999AutoScrollNextInterface *ks999_autoScrollNextManagerInterface(Class 
             interface->receiverClass = cls;
             interface->getters[0] = sel_registerName("enableSwitchNext");
             interface->getters[1] = sel_registerName("enableOpenAutoPlayNext");
+            interface->feedSelector = sel_registerName("feed");
             interface->setters[0] = sel_registerName("setEnableSwitchNext:");
             interface->setters[1] = sel_registerName("setEnableOpenAutoPlayNext:");
             BOOL expectedClass = NO;
             for (Class candidate = cls; candidate; candidate = class_getSuperclass(candidate)) {
                 if (candidate == ks999_autoScrollNextTipsClass) { expectedClass = YES; break; }
             }
-            interface->valid = expectedClass;
+            interface->valid = expectedClass &&
+                ks999_autoScrollNextHasEncoding(cls, interface->feedSelector, NO, "@16@0:8");
             for (unsigned i = 0; i < KS999AutoScrollNextFlagCount; ++i) {
                 interface->valid = interface->valid &&
                     ks999_autoScrollNextHasEncoding(cls, interface->getters[i], NO, "B16@0:8") &&
@@ -231,13 +233,18 @@ static NSString *ks999_autoScrollNextReadFeedID(id module, id manager,
     @try {
         KS999AutoScrollNextInterface *moduleInterface =
             ks999_autoScrollNextModuleInterface(object_getClass(module));
-        if (!moduleInterface || !moduleInterface->valid) return nil;
+        KS999AutoScrollNextInterface *managerInterface =
+            ks999_autoScrollNextManagerInterface(object_getClass(manager));
+        if (!moduleInterface || !moduleInterface->valid ||
+            !managerInterface || !managerInterface->valid) return nil;
         id moduleFeed = ((KS999AutoScrollNextManagerIMP)objc_msgSend)(
             module, moduleInterface->feedSelector);
+        id managerFeed = ((KS999AutoScrollNextManagerIMP)objc_msgSend)(
+            manager, managerInterface->feedSelector);
         NSString *moduleID = ks999_autoScrollNextReadStringIdentity(
             moduleFeed, "feedIdString");
         NSString *managerID = ks999_autoScrollNextReadStringIdentity(
-            manager, "feedIdString");
+            managerFeed, "feedIdString");
         BOOL valid = moduleID != nil && managerID != nil;
         BOOL match = valid && [moduleID isEqualToString:managerID];
         if (identitiesValid) *identitiesValid = valid;
