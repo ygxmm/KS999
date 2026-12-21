@@ -1,24 +1,22 @@
 # 自动滑动（自动切换下一条）
 
-## 使用与范围
+KS999 独立开关 `com.ygxmm.ks999.auto_scroll_next` 默认关闭。只保存插件自己的选项；不改快手全局自动播放设置、直播间行为或系统音量。不模拟手势，不做进度轮询。
 
-- 独立开关默认关闭。开启后，KS999 自己的 `auto_scroll_next` 开关还会让每次被调用的 normal-screen 自动播放 permission gate 对普通视频页 `KSTabBarNewSlideFeedViewController`、广告视频页 `KSAdTabBarFeedViewController` 与广告预测 actor `KSAdPredictToNextActor` 返回 `YES`。关态逐次 `%orig`，保留快手原 gate 结果。这只授予 permission，不会自行启动播放或翻页。
-- 此独立开关仅保存 KS999 自己的 `com.ygxmm.ks999.auto_scroll_next`；不写快手 `KSSlideFeedBrowsingConfig`/全局偏好，也不改系统音量。
-- 视频页原生模块实例仍按原路径同步两个切换标志：装配 `loadComponents:` 之后，以及 `updateWithFeed:`、`enableSwitchNextWithFeed:`、`videoPlayingStatusChanged:feed:`、`ksgr_itemDidChange:`、`observeStatusEvents` 五个原生入口。不是只对精选页生效。
-- 三类 gate 的类、`enableAutoPlayNextInNormalScreen` 实例 selector 与 `B16@0:8` ABI 均须通过同一安装预检；缺少任何一个必要类/签名时整个 `KS999AutoScrollNextEntry` 安全不安装。
-- 一次标志授权失败（例如模块 manager 尚未接线完成时 setter 抛异常）会保留该标志为未完成状态，下一次原生回调继续重试；已经成功写入（Applied）的标志在原生取消后不会被抢回。
-- native `p_tryAutoPlayNext:`、其余原生 should/feed eligibility、播放完成、降级/disabled、后台/面板/取消等判定及实际 next/slide 逻辑继续生效。没有改这些下游 selector，没有定时模拟滑动、逐帧滚动 Hook 或强制每条播放改写。
+## 视频播完
 
-## 单一装配与状态归属
+- 保留普通视频、广告视频和广告预测三类常规屏幕权限判断。关闭时遵循各自的原生结果。`KSGRComponentManager -loadComponents:` 仍是唯一装配入口：原生负责创建、持有和回收，原有组件、服务和同上下文的装配预约共同排重。
+- 快手 14.11.20（10129）的 `KSGRKwaiAutoSwitchNextTipsManager -enableSwitchNextWithFeed:` 在校验作品后读取 `needSwitchNext`。v62 在装配时可能拿不到作品 ID，之后无法按 ID 重绑；更重要的是，原来写入的两个提示标志并不是此处消费的值。已删除双标志写回、装配后同步、进度及状态回调上的补写和旧快照。
+- 现在只在该管理器一次同步的原生判断内修正一次读取。主线程、同一个管理器、反向代理、当前作品和入参对象必须一致，作品 ID 有效，处于播放中、非后台、非清屏且快手 `checkAutoPlayEnable` 允许。原本为真的结果不动。原判断只调用一次，退出或抛错时恢复外层作用域，不向管理器写标志。ID 在当前判断读取，不依赖初始化时是否已有 ID。
+- 原生两种取消动作只记录在对应管理器上，同作品重播和重复重置不再增强。原生 `resetFeed:` 完成后，验证是新作品才清除旧取消。管理器互不借用状态。
 
-`KSGRComponentManager -loadComponents:` 是装配增强的唯一入口。目标缺失时仅追加 `KSGrootComponentItem` 描述项，实际创建、原生接线、`modInit`、持有与退出由 Groot 负责；删除了对旧 `KSGRKwaiModuleInitializer` 的失效接线及手动构造/假回滚路径。
+## 自动翻页途中出现直播
 
-构造前按实际组件、同上下文服务和共享 pending 预约排重，保留其它 Item 的身份与顺序。`%orig` 一次且原生异常不吞；只有增强准备失败时原样透传。关态从未接管时不检查原生集合、不创建描述项。
+常规屏幕自动播放进入 `KSGRKwaiScrollModule -handlerForAutoPlayNextInNormalScreen` 后，仅在同线程、同控制器的原生 `scrollToIndex:animated:reason:` 调用中考虑修改目标索引。只处理视频条目向下一条的动画请求，不改变手动滑动。原动画和原因参数透传，原生分页只调用一次。
 
-两个标志共用一条状态写入/恢复路径，按真实 TipsManager 的弱身份分别记录每轮基线及不确定写入。部分 setter 失败仍可在关闭时归还；稳定开启不重写原生取消。同一 manager 仅在 `ksgr_itemDidChange:` 的原生 `%orig` 完成后，且模块 `currentFeed` 与 manager `feed` 两个 getter 均通过 `@16@0:8` ABI、各自 Feed 的 `feedIdString` 均为非空 NSString 且逻辑 ID 相等，并不同于绑定记忆的 `feedID` 时，才开启新的 feed 授权周期；新周期读取当前原生 flags 建基线，不恢复旧 feed 快照。无效、缺失、不一致或未能证明 ID 变化时不重绑；关态仍按原基线 compare-before-restore。
+对已加载的连续 `KSLiveFeed` 逐项核实 `isValidityLiveFeedWithIndex:`，目标改为后面首个可识别的普通作品。用户正在拖动、离窗、遇到未知卡片、列表尾部没有后续作品或数据源身份变化时，保留原请求。不会删除直播条目，不会主动离开手动进入的直播间。直播相关接口不兼容时，普通视频功能仍可使用。
 
-## 证据与未验项
+## 验证与边界
 
-本轮所依目标声明来自快手 14.11.20 / build10129 classdump，三类均声明实例 `-enableAutoPlayNextInNormalScreen`；普通页的运行时 selector/ABI 及 gate 开启时真实原生 `p_tryAutoPlayNext:` 返回 true 已在 PID62567 的临时、未写 flags 探针中观察。探针两次令 gate 假值变真，两次对应原生 `p_tryAutoPlayNext:` 返回假变真；38 秒观察内未见真实 `slideToNextItem`，因此不声称自然翻页通过。探针 unload/detach/shutdown 均成功；该临时运行证据不是本次源码候选的部署证据。
-
-当前源码专项测试执行生产 C 策略 29 用例（17 flags/feed、12 装配），其中新增覆盖同 feed 原生取消、有效 feed ID 改变后的新基线、无效/不一致身份拒绝重绑及 manager/OFF 恢复隔离；并以实际三个 Hook 方法体降阶成 C 跑 12 项开关/原生返回真值组合。其它检查是源码合同。此类测试不执行 Logos 派发/Objective-C 运行时，三类设备端广告路径、原生后续 eligibility 与自然换页仍待目标包验收。CI 原生构建、正式安装与实际自动翻页分别待核；未安装新包前不能称源码修复已真机通过。
+- 旧版 v62 上定点临验：原两个标志同时置真仍不翻页。只临时令 `needSwitchNext` 为真时，原生判断通过并启动下一条；随后改为只影响同步读取，观察到连续三条视频通过原生判断，最后落到 `KSSLiveSlideViewItem`。临验已撤销，不等于正式包验收。
+- 当次精选数据源第 9、10、11 项为直播，第 12 项是作品（从 0 计）。直播跳过的设备复验没有命中有效自动请求，因此只作生产 C 策略与接线回归，不宣称真机已验证。普通视频、连续直播、原生取消和关闭开关需在新版包上复测。
+- 主机执行 27 个生产策略用例（15 个判定与落点、12 个装配）、三类权限 12 组真值组合；真实 Objective-C 派发、窗口、滚动结果不由主机测试证明。

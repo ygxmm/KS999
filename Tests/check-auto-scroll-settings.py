@@ -120,7 +120,7 @@ class AutoScrollSettingsContracts(unittest.TestCase):
         self.assertEqual(loader.count("%orig"), 1)
         self.assertIn("%orig(nativeItems);", loader)
         self.assertLess(loader.index("ks999_autoScrollNextPrepareComponents("), loader.index("%orig"))
-        self.assertLess(loader.index("%orig"), loader.index("ks999_autoScrollNextSyncAdopted("))
+        self.assertNotIn("ks999_autoScrollNextSyncAdopted(", HOOK)
         self.assertNotRegex(HOOK, r"ModuleInitializer|createModulesWithContext:|createDelayModules|createLazyLoadedModules")
         self.assertIn("%hook KS999KwaiAutoScrollNextComponentManager", HOOK)
         self.assertIn('BOOL ks999_installAutoScrollNextHooks(void);', MAIN)
@@ -158,126 +158,83 @@ class AutoScrollSettingsContracts(unittest.TestCase):
         self.assertNotRegex(HOOK, r"setHasInited:|setComponent:|findService:|loadComponentForSerivceProtocol:")
         self.assertNotIn("BlockedUnverifiedAssembly", POLICY)
         self.assertNotIn("BLOCKED", HOOK)
-        adopted = body(HOOK, "static void ks999_autoScrollNextSyncAdopted(")
-        self.assertIn("ks999_autoScrollNextSyncNativeModule(module, NO);", adopted)
-        self.assertIn("binding.moduleContext != moduleContext", adopted)
-        self.assertIn("targetContext == moduleContext", adopted)
-        self.assertNotIn("services.allValues", adopted) # Old-owner service is not ours to configure.
 
-    def test_cached_actual_class_interfaces_and_narrow_native_flags(self):
-        gate = body(HOOK, "static BOOL ks999_installAutoScrollNextMethodGate(")
-        for contract in (
-            '"v24@0:8@16"', '"@24@0:8#16"', '"@24@0:8@16"', '"B24@0:8@16"', '"v48@0:8@16q24d32d40"',
-            'sel_registerName("initWithComponentInitiateContext:")',
-            'sel_registerName("loadComponents:")',
-            'sel_registerName("itemWithClass:")',
-            'sel_registerName("enableSwitchNextWithFeed:")',
-            "moduleInterface->valid", "managerInterface->valid",
-        ):
-            self.assertIn(contract, gate)
-        module = body(HOOK, "static KS999AutoScrollNextInterface *ks999_autoScrollNextModuleInterface(")
-        self.assertIn('sel_registerName("currentFeed")', module)
-        self.assertIn("interface->feedSelector", module)
-        self.assertIn('"@16@0:8"', module)
-        manager = body(HOOK, "static KS999AutoScrollNextInterface *ks999_autoScrollNextManagerInterface(")
-        for contract in (
-            "objc_getAssociatedObject(cls,", "objc_setAssociatedObject(cls,",
-            "interface->receiverClass = cls;", "class_getSuperclass(candidate)",
-            'sel_registerName("enableSwitchNext")',
-            'sel_registerName("enableOpenAutoPlayNext")',
-            'sel_registerName("setEnableSwitchNext:")',
-            'sel_registerName("setEnableOpenAutoPlayNext:")',
-            '"B16@0:8"', '"v20@0:8B16"',
-        ):
-            self.assertIn(contract, manager)
-        binding = body(HOOK, "static BOOL ks999_autoScrollNextSyncBinding(")
-        self.assertIn("if (!interface || interface->receiverClass != cls)", binding)
-        self.assertIn("ks999_autoScrollNextPolicySync(&binding->policy, enabled, &io)", binding)
-        sync = body(HOOK, "static BOOL ks999_autoScrollNextSyncNativeModule(")
-        self.assertIn("if (!interface || interface->receiverClass != cls)", sync)
-        self.assertNotRegex(sync + binding, r"HasEncoding\(|class_getInstanceMethod\(|NSSelectorFromString\(")
-        self.assertNotRegex(HOOK, r"NSUserDefaults|KSGRMAutoPlayManager|needSwitchNext")
-        self.assertNotRegex(HOOK, r"\b(?:setAutoPlay|setAutoplay|setSystemVolume|setOutputVolume)\s*:")
-        self.assertNotRegex(HOOK, r"NSTimer|dispatch_after|performSelector:withObject:afterDelay")
-        self.assertNotRegex(HOOK, r"UIScrollView|setContentOffset:|scrollRectToVisible:|panGesture|swipeGesture")
+    def test_real_consumed_decision_not_prompt_flags(self):
+        gate = body(HOOK, 'static BOOL ks999_installAutoScrollNextMethodGate(')
+        for selector, abi in [('needSwitchNext', 'B16@0:8'), ('enableSwitchNextWithFeed:', 'B24@0:8@16'),
+                              ('cancelAutoSwitchNext','v16@0:8'), ('cancelOpenAutoPlayNext','v16@0:8'),
+                              ('resetFeed:', 'v24@0:8@16')]:
+            self.assertIn(f'tips, sel_registerName("{selector}"), NO, "{abi}"', gate)
+        for selector in ('manager','currentFeed','isPlay','isEnterBackground','inCleanScreenMode',
+                         'checkAutoPlayEnable','feed','delegate'):
+            self.assertIn('@selector(' + selector + ')', gate)
+        self.assertIn('KS999KwaiNextTips = ks999_autoScrollNextTipsClass', HOOK)
+        self.assertNotRegex(HOOK, r'setNeedSwitchNext|[sS]etEnableSwitchNext|[sS]etEnableOpenAutoPlayNext|enableOpenAutoPlayNext|SyncNativeModule|AutoScrollNextBinding|updateWithFeed:|setAutoPlayStatus:')
+        self.assertNotRegex(HOOK, r'NSUserDefaults|KSGRMAutoPlayManager|setAutoPlay:|setOutputVolume:|setSystemVolume:|NSTimer|dispatch_after|performSelector:withObject:afterDelay|setContentOffset:|scrollRectToVisible:|panGesture|swipeGesture')
 
-    def test_per_manager_weak_binding_publishes_before_dirty_writes(self):
-        sync = body(HOOK, "static BOOL ks999_autoScrollNextSyncNativeModule(")
-        self.assertIn("@property (nonatomic, weak) id manager;", HOOK)
-        self.assertIn("KS999AutoScrollNextPolicy policy;", HOOK)
-        for contract in (
-            "id liveManager = binding.manager;", "liveManager == manager",
-            "enabled && isCurrent", "!ks999_autoScrollNextHasDirty(&binding->policy)",
-            "binding.manager = manager;", "[state.bindings removeObjectIdenticalTo:binding];",
-            "if (enabled && !managerAvailable) return NO;",
-        ):
-            self.assertIn(contract, sync)
-        new_binding = sync[sync.index("if (enabled && manager && !current)"):]
-        self.assertLess(new_binding.index("[state.bindings addObject:binding];"),
-                        new_binding.index("ks999_autoScrollNextSyncBinding(binding, manager, YES)"))
-        self.assertNotRegex(HOOK, r"lastAppliedKS999Enabled|hasSnapshot|ownsModule|SyncTaggedModule|SyncModule\(")
-        self.assertIn("s->managerIdentity != io->managerIdentity", POLICY)
-        self.assertIn("flag->write = KS999AutoScrollNextEnableUncertain;", POLICY)
-        self.assertIn("if (enabled && s->enabledPeriod && s->activationOK) return true;", POLICY)
+    def test_single_thread_call_scope_and_exact_origin(self):
+        self.assertIn('static __thread KS999NextRequest ks999_nextRequest;', HOOK)
+        query = body(HOOK, '- (BOOL)enableSwitchNextWithFeed:')
+        self.assertEqual(query.count('%orig'), 1)
+        self.assertLess(query.index('ks999_nextBegin('),query.index('return %orig(feed);'))
+        self.assertLess(query.index('return %orig(feed);'),query.index('@finally'))
+        self.assertLess(query.index('@finally'),query.index('ks999_nextRequest = saved;'))
+        self.assertIn('NSThread.isMainThread',query)
+        self.assertNotIn('@catch',query)
+        getter = body(HOOK, '- (BOOL)needSwitchNext')
+        self.assertEqual(getter.count('%orig'), 1)
+        self.assertLess(getter.index('ks999_nextTake('),getter.index('BOOL native = %orig;'))
+        self.assertIn('return native || (requested && ks999_nextOffer((id)self, requested));', getter)
+        offer = body(HOOK, 'static BOOL ks999_nextOffer(')
+        for marker in ['[owner delegate]', '[module manager]', '[owner feed]', '[module currentFeed]',
+                       'ks999_nextMatches(', 'ks999_nextCanOffer(', 'ks999_nextCancelledID(owner)',
+                       '[module isPlay]', '[module isEnterBackground]', '[module inCleanScreenMode]',
+                       '[module checkAutoPlayEnable]', 'ks999_nextFeedID(bound)', '@catch']:
+            self.assertIn(marker, offer)
+        identity = body(HOOK,'static NSString *ks999_nextFeedID(')
+        self.assertIn('"feedIdString"',identity)
+        self.assertIn('isKindOfClass:[NSString class]',identity)
+        self.assertIn('length]',identity)
+        self.assertIn('"@16@0:8"',body(HOOK,'static BOOL ks999_autoScrollNextReadObject('))
 
-    def test_post_orig_item_change_rearms_only_on_verified_logical_feed_id(self):
-        method = body(HOOK, "- (void)ksgr_itemDidChange:")
-        self.assertEqual(method.count("%orig"), 1)
-        self.assertEqual(method.count("ks999_autoScrollNextSyncNativeModule("), 1)
-        self.assertLess(method.index("%orig;"),
-                        method.index("ks999_autoScrollNextSyncNativeModule(self, YES);"))
-        self.assertIn("@try", method)
-        self.assertIn("@catch (__unused NSException *exception)", method)
+    def test_cancel_survives_same_work_and_invalid_resets(self):
+        for name in ('cancelAutoSwitchNext','cancelOpenAutoPlayNext'):
+            cancel=body(HOOK,'- (void)'+name)
+            self.assertEqual(cancel.count('%orig'),1)
+            self.assertLess(cancel.index('ks999_nextCancel('),cancel.index('%orig;'))
+        reset=body(HOOK,'- (void)resetFeed:')
+        self.assertEqual(reset.count('%orig'),1)
+        self.assertLess(reset.index('%orig(feed);'),reset.index('ks999_nextDidReset('))
+        clear=body(HOOK,'static void ks999_nextDidReset(')
+        for marker in ('ks999_nextCancelledID(owner) != token','[owner feed] != feed',
+                       'ks999_nextClearCancel(', 'isEqualToString:next'):
+            self.assertIn(marker,clear)
 
-        identity = body(HOOK, "static NSString *ks999_autoScrollNextReadStringIdentity(")
-        self.assertIn('"@16@0:8"', identity)
-        self.assertIn("isKindOfClass:[NSString class]", identity)
-        self.assertIn("length] == 0", identity)
-        feed_ids = body(HOOK, "static NSString *ks999_autoScrollNextReadFeedID(")
-        self.assertIn('sel_registerName("currentFeed")', HOOK)
-        self.assertIn('moduleInterface->feedSelector', feed_ids)
-        self.assertIn('sel_registerName("feed")', HOOK)
-        manager_interface = body(HOOK, "static KS999AutoScrollNextInterface *ks999_autoScrollNextManagerInterface(")
-        self.assertIn('sel_registerName("feed")', manager_interface)
-        self.assertIn('"@16@0:8"', manager_interface)
-        self.assertIn('managerInterface->feedSelector', feed_ids)
-        self.assertIn('moduleFeed, "feedIdString"', feed_ids)
-        self.assertIn('managerFeed, "feedIdString"', feed_ids)
-        self.assertNotIn('"currentFeedIdString"', HOOK)
-        self.assertIn('[moduleID isEqualToString:managerID]', feed_ids)
-
-        sync = body(HOOK, "static BOOL ks999_autoScrollNextSyncNativeModule(")
-        self.assertIn("if (enabled && isCurrent && allowFeedRearm)", sync)
-        self.assertRegex(sync, r"ks999_autoScrollNextPolicyRebind\(\s*&binding->policy,\s*identitiesValid,\s*identitiesMatch,\s*identityChanged\)")
-        self.assertLess(sync.index("ks999_autoScrollNextPolicyRebind("),
-                        sync.index("ks999_autoScrollNextSyncBinding(binding, liveManager"))
-        self.assertIn("@property (nonatomic, copy) NSString *feedID;", HOOK)
-        self.assertNotIn("feedIdentity", HOOK + POLICY)
-
-        rebind = body(POLICY, "static inline bool ks999_autoScrollNextPolicyRebind(")
-        for guard in ("!identitiesValid", "!identitiesMatch", "!identityChanged", "s->synchronizing"):
-            self.assertIn(guard, rebind)
+    def test_automatic_forward_live_skip_not_user_scroll(self):
+        method = body(HOOK,'- (void)handlerForAutoPlayNextInNormalScreen')
+        self.assertEqual(method.count('%orig'),1)
+        self.assertLess(method.index('ks999_nextOwner('),method.index('%orig;'))
+        self.assertLess(method.index('@finally'),method.index('ks999_nextController = saved;'))
+        index = body(HOOK,'- (void)scrollToIndex:')
+        self.assertEqual(index.count('%orig'),1)
+        self.assertIn('ks999_nextController == (__bridge const void *)self',index)
+        self.assertLess(index.index('ks999_nextController = NULL;'),index.index('ks999_nextIndex('))
+        self.assertIn('%orig(destination, animated, reason);',index)
+        self.assertNotRegex(HOOK, r'\[[^\]]+ scrollToIndex:|removeFromFeeds|setCurrentIndex:|ksgrDidShowItem:|KSTEmbedLiveViewController')
+        lookup=body(HOOK,'static long long ks999_nextIndex(')
+        for marker in ('ks999_nextVideoItemClass','table.window','table.tracking','table.dragging',
+                       'table.decelerating','ks999_nextDestination(', '[owner currentItem] != item',
+                       '[owner dataSource] != data','[data currentIndex] != current','[data itemsCount] != count',
+                       '"@24@0:8q16"','"B24@0:8q16"','@catch'):
+            self.assertIn(marker, lookup)
+        for marker in ('ks999_nextLiveClass','ks999_nextFeedClass','isValidityLiveFeedWithIndex:index'):
+            self.assertIn(marker,body(HOOK, 'static KS999NextKind ks999_nextReadItem('))
+        gate=body(HOOK,'static void ks999_installNextLiveIfAvailable(')
+        for marker in ('"KSGRKwaiScrollModule"','"KSLiveFeed"','"KSGRTabBarFeedDetailViewItem"',
+                       '"v36@0:8q16B24@28"','"v16@0:8"','%init(KS999NextLiveEntry,'):
+            self.assertIn(marker,gate)
 
     def test_exception_containment_and_exactly_once_orig_are_source_contracts_only(self):
-        sync = body(HOOK, "static BOOL ks999_autoScrollNextSyncNativeModule(")
-        self.assertLess(sync.index("@try"), sync.index("ks999_autoScrollNextTagModule(module)"))
-        self.assertLess(sync.index("@try"), sync.index("@synchronized (module)"))
-        self.assertIn("@catch (__unused NSException *exception)", sync)
-        self.assertIn("@finally", sync)
-        self.assertIn("state.synchronizing = NO;", sync)
-        for helper in ("Read", "Write"):
-            adapter = body(HOOK, "static bool ks999_autoScrollNext" + helper + "(")
-            self.assertLess(adapter.index("@try"), adapter.index("objc_msgSend"))
-            self.assertIn("@catch (__unused NSException *exception)", adapter)
-        for signature, invocation in (
-            ("- (void)updateWithFeed:", "%orig(feed, loopCount, playTime, totalDuration);"),
-            ("- (BOOL)enableSwitchNextWithFeed:", "return %orig(feed);"),
-        ):
-            method = body(HOOK, signature)
-            self.assertEqual(method.count("%orig"), 1)
-            self.assertLess(method.index("ks999_autoScrollNextSyncNativeModule(self, NO);"),
-                            method.index(invocation))
-            self.assertNotRegex(method, r"@try|@catch") # Native exceptions propagate.
         loader = body(HOOK, "- (void)loadComponents:(id)items")
         # Catch applies ONLY to preparation. Native loader/init throws cannot be
         # converted to an old-array return: orig is outside that catch body.
@@ -347,11 +304,15 @@ class NormalScreenPermissionGateContracts(unittest.TestCase):
             r"\b(?:setAutoPlay|setAutoplay|setSystemVolume|setOutputVolume)\s*:|"
             r"NSTimer|dispatch_after|setContentOffset:|scrollRectToVisible:",
         )
-        selectors = re.findall(r"^-\s*\(\w+\)\s*(\w+)", HOOK, re.MULTILINE)
+        entry = HOOK[HOOK.index('%group KS999AutoScrollNextEntry'):]
+        selectors = re.findall(r"^-\s*\(\w+\)\s*(\w+)", entry, re.MULTILINE)
         self.assertEqual(len(selectors), 9)
+        live = HOOK[HOOK.index('%group KS999NextLiveEntry'):HOOK.index('%group KS999AutoScrollNextEntry')]
+        self.assertEqual(re.findall(r"^-\s*\([^)]*\)\s*(\w+)", live, re.MULTILINE),
+                         ['handlerForAutoPlayNextInNormalScreen', 'scrollToIndex'])
         self.assertEqual(set(selectors), {
-            "loadComponents", "updateWithFeed", "enableSwitchNextWithFeed",
-            "videoPlayingStatusChanged", "ksgr_itemDidChange", "observeStatusEvents",
+            "loadComponents", "enableSwitchNextWithFeed", "needSwitchNext",
+            "cancelAutoSwitchNext", "cancelOpenAutoPlayNext", "resetFeed",
             "enableAutoPlayNextInNormalScreen",
         })
 
@@ -359,6 +320,7 @@ class NormalScreenPermissionGateContracts(unittest.TestCase):
         gate = body(HOOK, "static BOOL ks999_installAutoScrollNextMethodGate(")
         install = body(HOOK, "BOOL ks999_installAutoScrollNextHooks(")
         self.assertEqual(install.count("%init("), 1)
+        self.assertEqual(install.count("ks999_installNextLiveIfAvailable();"), 1)
         preflight, registration = install.split("%init(KS999AutoScrollNextEntry,", 1)
         for native_class, hook_alias, variable in self.targets:
             with self.subTest(native_class=native_class):
@@ -449,8 +411,8 @@ class ProductionPolicyBehavior(unittest.TestCase):
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             result = subprocess.run([executable], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(len(re.findall(r"^PASS ", result.stdout, re.MULTILINE)), 29)
-            self.assertIn("29 production-policy cases passed (17 flags/feed + 12 assembly)", result.stdout)
+            self.assertEqual(len(re.findall(r"^PASS ", result.stdout, re.MULTILINE)), 27)
+            self.assertIn("27 production-policy cases passed (15 decision/landing + 12 assembly)", result.stdout)
 
     def test_native_failure_cleanup_has_real_production_policy_coverage(self):
         # The host test above calls the SAME begin/end/decision helpers as the

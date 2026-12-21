@@ -5,13 +5,6 @@
 #import "KS999Config.h"
 #import "KS999AutoScrollNextPolicy.h"
 
-/*
- * Kuaishou 14.11.20 / build 10129 native module assembly and transition sync.
- * Native feed completion, prompt eligibility and navigation remain authoritative.
- * This optional layer authorizes the two per-instance TipsManager flags and,
- * while enabled, grants only the normal-screen permission gate on the three
- * validated page/actor classes; it never synthesizes playback/swipes.
- */
 static BOOL ks999_autoScrollNextHasEncoding(Class cls, SEL selector,
                                               BOOL classMethod,
                                               const char *expected) {
@@ -22,49 +15,8 @@ static BOOL ks999_autoScrollNextHasEncoding(Class cls, SEL selector,
     return actual && strcmp(actual, expected) == 0;
 }
 
-/* Cache validated selectors by the actual receiver Class, never by an object's
- * address. Dispatch remains objc_msgSend so later native swizzles keep working.
- * All cache/association access is inside the enhancement exception boundary.
- */
 typedef id (*KS999AutoScrollNextManagerIMP)(id, SEL);
-typedef BOOL (*KS999AutoScrollNextBoolGetterIMP)(id, SEL);
-typedef void (*KS999AutoScrollNextSetterIMP)(id, SEL, BOOL);
 
-@interface KS999AutoScrollNextInterface : NSObject {
-@public
-    Class receiverClass;
-    SEL managerSelector;
-    SEL feedSelector;
-    SEL getters[KS999AutoScrollNextFlagCount];
-    SEL setters[KS999AutoScrollNextFlagCount];
-    BOOL valid;
-}
-@end
-@implementation KS999AutoScrollNextInterface
-@end
-
-@interface KS999AutoScrollNextBinding : NSObject {
-@public
-    KS999AutoScrollNextPolicy policy;
-}
-@property (nonatomic, weak) id manager;
-@property (nonatomic, copy) NSString *feedID;
-@property (nonatomic, strong) KS999AutoScrollNextInterface *interface;
-@end
-@implementation KS999AutoScrollNextBinding
-@end
-
-@interface KS999AutoScrollNextState : NSObject
-@property (nonatomic, strong) NSMutableArray<KS999AutoScrollNextBinding *> *bindings;
-@property (nonatomic, strong) KS999AutoScrollNextInterface *interface;
-@property (nonatomic, assign) BOOL synchronizing;
-@end
-@implementation KS999AutoScrollNextState
-@end
-
-static char ks999_autoScrollNextStateKey;
-static char ks999_autoScrollNextModuleInterfaceKey;
-static char ks999_autoScrollNextManagerInterfaceKey;
 static Class ks999_autoScrollNextModuleClass;
 static Class ks999_autoScrollNextTipsClass;
 static Class ks999_autoScrollNextComponentManagerClass;
@@ -93,255 +45,6 @@ static Class ks999_autoScrollNextItemClass;
 
 static char ks999_autoScrollNextAssemblyBindingKey;
 static char ks999_autoScrollNextAssemblyContextKey;
-
-static KS999AutoScrollNextInterface *ks999_autoScrollNextModuleInterface(Class cls) {
-    if (!cls) return nil;
-    @synchronized (cls) {
-        KS999AutoScrollNextInterface *interface =
-            objc_getAssociatedObject(cls, &ks999_autoScrollNextModuleInterfaceKey);
-        if (!interface) {
-            interface = [KS999AutoScrollNextInterface new];
-            interface->receiverClass = cls;
-            interface->managerSelector = sel_registerName("manager");
-            interface->feedSelector = sel_registerName("currentFeed");
-            interface->valid = ks999_autoScrollNextHasEncoding(
-                cls, interface->managerSelector, NO, "@16@0:8") &&
-                ks999_autoScrollNextHasEncoding(
-                cls, interface->feedSelector, NO, "@16@0:8");
-            objc_setAssociatedObject(cls, &ks999_autoScrollNextModuleInterfaceKey,
-                                     interface, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        return interface;
-    }
-}
-
-static KS999AutoScrollNextInterface *ks999_autoScrollNextManagerInterface(Class cls) {
-    if (!cls) return nil;
-    @synchronized (cls) {
-        KS999AutoScrollNextInterface *interface =
-            objc_getAssociatedObject(cls, &ks999_autoScrollNextManagerInterfaceKey);
-        if (!interface) {
-            interface = [KS999AutoScrollNextInterface new];
-            interface->receiverClass = cls;
-            interface->getters[0] = sel_registerName("enableSwitchNext");
-            interface->getters[1] = sel_registerName("enableOpenAutoPlayNext");
-            interface->feedSelector = sel_registerName("feed");
-            interface->setters[0] = sel_registerName("setEnableSwitchNext:");
-            interface->setters[1] = sel_registerName("setEnableOpenAutoPlayNext:");
-            BOOL expectedClass = NO;
-            for (Class candidate = cls; candidate; candidate = class_getSuperclass(candidate)) {
-                if (candidate == ks999_autoScrollNextTipsClass) { expectedClass = YES; break; }
-            }
-            interface->valid = expectedClass &&
-                ks999_autoScrollNextHasEncoding(cls, interface->feedSelector, NO, "@16@0:8");
-            for (unsigned i = 0; i < KS999AutoScrollNextFlagCount; ++i) {
-                interface->valid = interface->valid &&
-                    ks999_autoScrollNextHasEncoding(cls, interface->getters[i], NO, "B16@0:8") &&
-                    ks999_autoScrollNextHasEncoding(cls, interface->setters[i], NO, "v20@0:8B16");
-            }
-            objc_setAssociatedObject(cls, &ks999_autoScrollNextManagerInterfaceKey,
-                                     interface, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        }
-        return interface;
-    }
-}
-
-/* Existing native instances own their own lifecycle, including delay/lazy ones
- * first seen through the two existing module methods. This flag helper never
- * constructs a module; only the native component loader does that below.
- */
-static KS999AutoScrollNextState *ks999_autoScrollNextTagModule(id module) {
-    KS999AutoScrollNextState *state =
-        objc_getAssociatedObject(module, &ks999_autoScrollNextStateKey);
-    if (!state) {
-        state = [KS999AutoScrollNextState new];
-        state.bindings = [NSMutableArray new];
-        objc_setAssociatedObject(module, &ks999_autoScrollNextStateKey, state,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    return state;
-}
-
-typedef struct {
-    __unsafe_unretained id manager;
-    __unsafe_unretained KS999AutoScrollNextInterface *interface;
-} KS999AutoScrollNextNativeIO;
-
-static bool ks999_autoScrollNextRead(void *context, unsigned flag, bool *value) {
-    KS999AutoScrollNextNativeIO *io = (KS999AutoScrollNextNativeIO *)context;
-    @try {
-        *value = ((KS999AutoScrollNextBoolGetterIMP)objc_msgSend)(
-            io->manager, io->interface->getters[flag]);
-        return true;
-    } @catch (__unused NSException *exception) {
-        return false;
-    }
-}
-
-static bool ks999_autoScrollNextWrite(void *context, unsigned flag, bool value) {
-    KS999AutoScrollNextNativeIO *io = (KS999AutoScrollNextNativeIO *)context;
-    @try {
-        ((KS999AutoScrollNextSetterIMP)objc_msgSend)(
-            io->manager, io->interface->setters[flag], (BOOL)value);
-        return true;
-    } @catch (__unused NSException *exception) {
-        return false;
-    }
-}
-
-static BOOL ks999_autoScrollNextSyncBinding(KS999AutoScrollNextBinding *binding,
-                                           id manager, BOOL enabled) {
-    Class cls = object_getClass(manager);
-    KS999AutoScrollNextInterface *interface = binding.interface;
-    if (!interface || interface->receiverClass != cls) {
-        interface = ks999_autoScrollNextManagerInterface(cls);
-        binding.interface = interface;
-    }
-    if (!interface || !interface->valid) return NO;
-    KS999AutoScrollNextNativeIO nativeIO = { manager, interface };
-    KS999AutoScrollNextIO io = {
-        (__bridge const void *)manager, &nativeIO,
-        ks999_autoScrollNextRead, ks999_autoScrollNextWrite
-    };
-    return ks999_autoScrollNextPolicySync(&binding->policy, enabled, &io);
-}
-
-/* Logical feed identity is deliberately separate from manager/feed object
- * identity. Both logical-ID getters must have the validated object-return ABI,
- * return nonempty NSStrings, and agree before the adapter accepts a boundary.
- * Callers contain all enhancement exceptions; invalid/mismatched IDs fail closed.
- */
-static NSString *ks999_autoScrollNextReadStringIdentity(id object, const char *name) {
-    @try {
-        SEL selector = sel_registerName(name);
-        if (!object || !ks999_autoScrollNextHasEncoding(
-                object_getClass(object), selector, NO, "@16@0:8")) return nil;
-        id value = ((KS999AutoScrollNextManagerIMP)objc_msgSend)(object, selector);
-        if (![value isKindOfClass:[NSString class]] ||
-            [(NSString *)value length] == 0) return nil;
-        return [(NSString *)value copy];
-    } @catch (__unused NSException *exception) {
-        return nil;
-    }
-}
-
-static NSString *ks999_autoScrollNextReadFeedID(id module, id manager,
-                                                 BOOL *identitiesValid,
-                                                 BOOL *identitiesMatch) {
-    if (identitiesValid) *identitiesValid = NO;
-    if (identitiesMatch) *identitiesMatch = NO;
-    @try {
-        KS999AutoScrollNextInterface *moduleInterface =
-            ks999_autoScrollNextModuleInterface(object_getClass(module));
-        KS999AutoScrollNextInterface *managerInterface =
-            ks999_autoScrollNextManagerInterface(object_getClass(manager));
-        if (!moduleInterface || !moduleInterface->valid ||
-            !managerInterface || !managerInterface->valid) return nil;
-        id moduleFeed = ((KS999AutoScrollNextManagerIMP)objc_msgSend)(
-            module, moduleInterface->feedSelector);
-        id managerFeed = ((KS999AutoScrollNextManagerIMP)objc_msgSend)(
-            manager, managerInterface->feedSelector);
-        NSString *moduleID = ks999_autoScrollNextReadStringIdentity(
-            moduleFeed, "feedIdString");
-        NSString *managerID = ks999_autoScrollNextReadStringIdentity(
-            managerFeed, "feedIdString");
-        BOOL valid = moduleID != nil && managerID != nil;
-        BOOL match = valid && [moduleID isEqualToString:managerID];
-        if (identitiesValid) *identitiesValid = valid;
-        if (identitiesMatch) *identitiesMatch = match;
-        return match ? moduleID : nil;
-    } @catch (__unused NSException *exception) {
-        return nil;
-    }
-}
-
-/* The only state/restore path. Manager identity is a weak live binding; each
- * OFF completes compare-before-return work on that exact manager. A replacement
- * gets a fresh policy, and retired managers never lend their snapshot to it.
- * Only the post-%orig item-change boundary can rearm a same-manager policy, and
- * only for two valid, matching logical IDs different from the remembered ID.
- * No enhancement exception is allowed to cross into the native hook body.
- */
-static BOOL ks999_autoScrollNextSyncNativeModule(id module,
-                                                  BOOL allowFeedRearm) {
-    @try {
-        if (!module) return NO;
-        @synchronized (module) {
-            KS999AutoScrollNextState *state = ks999_autoScrollNextTagModule(module);
-            if (state.synchronizing) return YES;
-            state.synchronizing = YES;
-            @try {
-                BOOL enabled = ks999_isAutoScrollNextEnabled();
-                if (!enabled && state.bindings.count == 0) return YES;
-                Class cls = object_getClass(module);
-                KS999AutoScrollNextInterface *interface = state.interface;
-                if (!interface || interface->receiverClass != cls) {
-                    interface = ks999_autoScrollNextModuleInterface(cls);
-                    state.interface = interface;
-                }
-                id manager = nil;
-                BOOL managerAvailable = interface && interface->valid;
-                @try {
-                    if (managerAvailable)
-                        manager = ((KS999AutoScrollNextManagerIMP)objc_msgSend)(
-                            module, interface->managerSelector);
-                } @catch (__unused NSException *exception) {
-                    managerAvailable = NO;
-                }
-                /* An unavailable getter does not prove that an ON manager was
-                 * replaced. OFF can still return the old live binding safely.
-                 */
-                if (enabled && !managerAvailable) return NO;
-                BOOL ok = YES;
-                KS999AutoScrollNextBinding *current = nil;
-                for (KS999AutoScrollNextBinding *binding in [state.bindings copy]) {
-                    id liveManager = binding.manager;
-                    if (!liveManager) {
-                        [state.bindings removeObjectIdenticalTo:binding];
-                        continue; // Weak identity also prevents address-reuse matches.
-                    }
-                    BOOL isCurrent = liveManager == manager;
-                    if (isCurrent) current = binding;
-                    if (enabled && isCurrent && allowFeedRearm) {
-                        BOOL identitiesValid = NO, identitiesMatch = NO;
-                        NSString *feedID = ks999_autoScrollNextReadFeedID(
-                            module, liveManager, &identitiesValid, &identitiesMatch);
-                        BOOL identityChanged = feedID && binding.feedID &&
-                            ![feedID isEqualToString:binding.feedID];
-                        if (ks999_autoScrollNextPolicyRebind(
-                                &binding->policy, identitiesValid, identitiesMatch,
-                                identityChanged))
-                            binding.feedID = feedID;
-                    }
-                    if (!ks999_autoScrollNextSyncBinding(binding, liveManager,
-                                                         enabled && isCurrent)) ok = NO;
-                    if ((!enabled || !isCurrent) &&
-                        !ks999_autoScrollNextHasDirty(&binding->policy)) {
-                        [state.bindings removeObjectIdenticalTo:binding];
-                    }
-                }
-                if (enabled && manager && !current) {
-                    KS999AutoScrollNextBinding *binding = [KS999AutoScrollNextBinding new];
-                    binding.manager = manager;
-                    BOOL identitiesValid = NO, identitiesMatch = NO;
-                    NSString *feedID = ks999_autoScrollNextReadFeedID(
-                        module, manager, &identitiesValid, &identitiesMatch);
-                    if (identitiesValid && identitiesMatch) binding.feedID = feedID;
-                    /* Publish before the first setter: even a partial update
-                     * remains reachable by the next OFF/manager replacement.
-                     */
-                    [state.bindings addObject:binding];
-                    if (!ks999_autoScrollNextSyncBinding(binding, manager, YES)) ok = NO;
-                }
-                return ok && (!enabled || manager != nil);
-            } @finally {
-                state.synchronizing = NO;
-            }
-        }
-    } @catch (__unused NSException *exception) {
-        return NO;
-    }
-}
 
 /* PID 8629, 14.11.20/10129: the live feed has no legacy initializer/modules;
  * Groot owns 174 components. Its loadComponents: constructs from Item.cls,
@@ -499,34 +202,184 @@ static id ks999_autoScrollNextPrepareComponents(id owner, id items,
     return result ?: items;
 }
 
-static void ks999_autoScrollNextSyncAdopted(id owner,
-                                            KS999AutoScrollNextAssemblyBinding *binding) {
+/* 14.11.20/10129：原生 TipsManager 校验 feed 后才读取 needSwitchNext。
+ * 不修改提示相关标志，也不在播放进度、装配或换条时写入播放状态。
+ */
+@protocol KS999NextManagerAccess <NSObject>
+- (id)delegate;
+- (id)feed;
+@end
+
+@protocol KS999NextModuleAccess <NSObject>
+- (id)manager;
+- (id)currentFeed;
+- (BOOL)isPlay;
+- (BOOL)isEnterBackground;
+- (BOOL)inCleanScreenMode;
+- (BOOL)checkAutoPlayEnable;
+@end
+
+static __thread KS999NextRequest ks999_nextRequest;
+static char ks999_nextCancelKey;
+
+static NSString *ks999_nextFeedID(id feed) {
+    id value = nil;
+    if (!ks999_autoScrollNextReadObject(feed, "feedIdString", &value) ||
+        ![value isKindOfClass:[NSString class]] || ![(NSString *)value length]) return nil;
+    return value;
+}
+
+/* 只记用户取消，不把原生 resetFlags、隐藏提示或重播误认作取消。 */
+static void ks999_nextCancel(id<KS999NextManagerAccess> owner) {
     @try {
-        if (!binding || !NSThread.isMainThread) return;
-        id factoryContext = nil, moduleContext = nil, nativeOwner = nil;
-        if (!ks999_autoScrollNextReadObject(owner, "context", &factoryContext) ||
-            !ks999_autoScrollNextReadObject(factoryContext, "moduleContext", &moduleContext) ||
-            binding.moduleContext != moduleContext ||
-            !ks999_autoScrollNextReadObject(moduleContext, "componentManager", &nativeOwner) ||
-            nativeOwner != owner) return;
-        id components = nil;
-        if (!ks999_autoScrollNextReadObject(owner, "components", &components) ||
-            ![components isKindOfClass:[NSArray class]]) return;
-        /* Never configure a service-only target: it may belong to the previous
-         * owner of this context. Only the current owner's adopted components
-         * with this exact module context may enter the existing weak-manager
-         * flag policy. That policy alone performs ON/OFF restore/cancel work.
-         */
-        for (id module in (NSArray *)components) {
-            id targetContext = nil;
-            if ([module isKindOfClass:ks999_autoScrollNextModuleClass] &&
-                ks999_autoScrollNextReadObject(module, "context", &targetContext) &&
-                targetContext == moduleContext)
-                ks999_autoScrollNextSyncNativeModule(module, NO);
-        }
+        if (!ks999_isAutoScrollNextEnabled() || !NSThread.isMainThread ||
+            object_getClass(owner) != ks999_autoScrollNextTipsClass) return;
+        // 每次取消都单独存一份标记，旧 reset 回调不能清除重入产生的新取消。
+        NSString *token = [(ks999_nextFeedID([owner feed]) ?: @"") mutableCopy];
+        objc_setAssociatedObject(owner, &ks999_nextCancelKey, token, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     } @catch (__unused NSException *exception) {
-        // Post-adoption enhancement failure does not change native completion.
+        // 不阻断快手自己的取消操作。
     }
+}
+
+static NSString *ks999_nextCancelledID(id owner) {
+    return objc_getAssociatedObject(owner, &ks999_nextCancelKey);
+}
+
+static void ks999_nextDidReset(id<KS999NextManagerAccess> owner, id feed,
+                                NSString *token, BOOL replaced) {
+    @try {
+        if (!token || ks999_nextCancelledID(owner) != token || !feed || [owner feed] != feed) return;
+        NSString *next = ks999_nextFeedID(feed);
+        if (ks999_nextClearCancel(true, next != nil, token.length > 0,
+                                  [token isEqualToString:next], replaced))
+            objc_setAssociatedObject(owner, &ks999_nextCancelKey, nil, OBJC_ASSOCIATION_COPY_NONATOMIC);
+    } @catch (__unused NSException *exception) {
+        // 换条身份不明时保留取消状态。
+    }
+}
+
+static BOOL ks999_nextOffer(id<KS999NextManagerAccess> owner, const void *requested) {
+    @try {
+        if (!requested || object_getClass(owner) != ks999_autoScrollNextTipsClass) return NO;
+        id<KS999NextModuleAccess> module = [owner delegate];
+        if (object_getClass(module) != ks999_autoScrollNextModuleClass) return NO;
+        id bound = [owner feed];
+        if (!ks999_nextMatches(requested, (__bridge const void *)bound,
+                (__bridge const void *)[module currentFeed], (__bridge const void *)owner,
+                (__bridge const void *)[module manager])) return NO;
+        NSString *key = ks999_nextFeedID(bound);
+        return ks999_nextCanOffer(ks999_isAutoScrollNextEnabled(), key != nil,
+            ks999_nextCancelledID(owner) != nil, [module isPlay], [module isEnterBackground],
+            [module inCleanScreenMode], [module checkAutoPlayEnable]);
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+
+/* 快手把直播和视频都放在同一份分页数据源中。只有原生常规自动播放
+ * 的同步调度可以调整目的索引；手动滑动、进入直播间及其他请求不参与。 */
+@protocol KS999NextSource <NSObject>
+- (long long)currentIndex;
+- (long long)itemsCount;
+- (id)feedInfoAtIndex:(long long)index;
+- (BOOL)isValidityLiveFeedWithIndex:(long long)index;
+@end
+
+@protocol KS999NextController <NSObject>
+- (id)currentItem;
+- (id)dataSource;
+- (id)tableView;
+@end
+
+static Class ks999_nextFeedClass, ks999_nextLiveClass, ks999_nextVideoItemClass;
+static __thread const void *ks999_nextController;
+
+static KS999NextKind ks999_nextReadItem(void *source, long long index) {
+    id<KS999NextSource> data = (__bridge id)source;
+    id feed = [data feedInfoAtIndex:index];
+    if ([feed isKindOfClass:ks999_nextLiveClass])
+        return [data isValidityLiveFeedWithIndex:index] ? KS999NextLive : KS999NextUnknown;
+    return [feed isKindOfClass:ks999_nextFeedClass] ? KS999NextWork : KS999NextUnknown;
+}
+
+static const void *ks999_nextOwner(id module) {
+    @try {
+        id owner = nil;
+        if (!NSThread.isMainThread || !ks999_isAutoScrollNextEnabled() ||
+            !ks999_autoScrollNextReadObject(module, "context", &owner) ||
+            object_getClass(owner) != ks999_autoScrollNextControllerClass) return NULL;
+        return (__bridge const void *)owner;
+    } @catch (__unused NSException *exception) {
+        return NULL;
+    }
+}
+
+static long long ks999_nextIndex(id<KS999NextController> owner, long long target) {
+    @try {
+        id item = [owner currentItem];
+        if (![item isKindOfClass:ks999_nextVideoItemClass]) return target;
+        UIScrollView *table = [owner tableView];
+        if (![table isKindOfClass:[UIScrollView class]] || !table.window || table.tracking ||
+            table.dragging || table.decelerating) return target;
+        id<KS999NextSource> data = [owner dataSource];
+        Class cls = object_getClass(data);
+        if (!cls ||
+            !ks999_autoScrollNextHasEncoding(cls, @selector(currentIndex), NO, "q16@0:8") ||
+            !ks999_autoScrollNextHasEncoding(cls, @selector(itemsCount), NO, "q16@0:8") ||
+            !ks999_autoScrollNextHasEncoding(cls, @selector(feedInfoAtIndex:), NO, "@24@0:8q16") ||
+            !ks999_autoScrollNextHasEncoding(cls, @selector(isValidityLiveFeedWithIndex:), NO, "B24@0:8q16"))
+            return target;
+        long long current = [data currentIndex], count = [data itemsCount];
+        long long next = ks999_nextDestination(ks999_isAutoScrollNextEnabled(), YES,
+            current, target, count, ks999_nextReadItem, (__bridge void *)data);
+        if (next == target || [owner currentItem] != item || [owner dataSource] != data ||
+            [data currentIndex] != current || [data itemsCount] != count ||
+            !ks999_isAutoScrollNextEnabled()) return target;
+        return next;
+    } @catch (__unused NSException *exception) {
+        return target;
+    }
+}
+
+%group KS999NextLiveEntry
+%hook KS999KwaiNextScroll
+- (void)handlerForAutoPlayNextInNormalScreen {
+    const void *saved = ks999_nextController;
+    ks999_nextController = ks999_nextOwner(self);
+    @try {
+        %orig;
+    } @finally {
+        ks999_nextController = saved;
+    }
+}
+%end
+
+%hook KS999KwaiNextController
+- (void)scrollToIndex:(long long)index animated:(BOOL)animated reason:(id)reason {
+    long long destination = index;
+    if (ks999_nextController == (__bridge const void *)self) {
+        ks999_nextController = NULL;
+        if (animated) destination = ks999_nextIndex((id)self, index);
+    }
+    %orig(destination, animated, reason);
+}
+%end
+%end
+
+static void ks999_installNextLiveIfAvailable(void) {
+    Class scroll = objc_lookUpClass("KSGRKwaiScrollModule");
+    Class owner = ks999_autoScrollNextControllerClass;
+    ks999_nextFeedClass = objc_lookUpClass("KSFeed");
+    ks999_nextLiveClass = objc_lookUpClass("KSLiveFeed");
+    ks999_nextVideoItemClass = objc_lookUpClass("KSGRTabBarFeedDetailViewItem");
+    if (!ks999_nextFeedClass || !ks999_nextLiveClass || !ks999_nextVideoItemClass ||
+        !ks999_autoScrollNextHasEncoding(scroll, sel_registerName("handlerForAutoPlayNextInNormalScreen"), NO, "v16@0:8") ||
+        !ks999_autoScrollNextHasEncoding(owner, sel_registerName("scrollToIndex:animated:reason:"), NO, "v36@0:8q16B24@28") ||
+        !ks999_autoScrollNextHasEncoding(owner, @selector(currentItem), NO, "@16@0:8") ||
+        !ks999_autoScrollNextHasEncoding(owner, @selector(dataSource), NO, "@16@0:8") ||
+        !ks999_autoScrollNextHasEncoding(owner, @selector(tableView), NO, "@16@0:8")) return;
+    %init(KS999NextLiveEntry, KS999KwaiNextScroll = scroll, KS999KwaiNextController = owner);
 }
 
 %group KS999AutoScrollNextEntry
@@ -549,7 +402,6 @@ static void ks999_autoScrollNextSyncAdopted(id owner,
     }
     @try {
         %orig(nativeItems); // Exactly once. Native init failures MUST propagate.
-        ks999_autoScrollNextSyncAdopted(self, binding);
     } @finally {
         ks999_autoScrollNextFinishAssembly(binding, scope, ownsPending);
     }
@@ -557,42 +409,51 @@ static void ks999_autoScrollNextSyncAdopted(id owner,
 
 %end
 
-%hook KS999KwaiAutoSwitchNextModule
-
-- (void)updateWithFeed:(id)feed loopCount:(long long)loopCount
-              playTime:(double)playTime totalDuration:(double)totalDuration {
-    ks999_autoScrollNextSyncNativeModule(self, NO);
-    %orig(feed, loopCount, playTime, totalDuration);
-}
+%hook KS999KwaiNextTips
 
 - (BOOL)enableSwitchNextWithFeed:(id)feed {
-    ks999_autoScrollNextSyncNativeModule(self, NO);
-    return %orig(feed);
-}
-
-/* Every feed surface (home tab, discover, featured, detail) creates its own
- * module instance. The progress callback above is not delivered for every
- * surface, so the same per-manager policy is also applied on the native
- * playback-status and item-change boundaries. Only an enabled, valid manager
- * is ever written; OFF restores are untouched.
- */
-- (void)videoPlayingStatusChanged:(BOOL)playing feed:(id)feed {
-    ks999_autoScrollNextSyncNativeModule(self, NO);
-    %orig;
-}
-
-- (void)ksgr_itemDidChange:(id)item {
-    %orig;
+    KS999NextRequest saved = ks999_nextRequest;
+    ks999_nextRequest = ks999_nextBegin(ks999_isAutoScrollNextEnabled(), NSThread.isMainThread,
+        (__bridge const void *)self, (__bridge const void *)feed);
     @try {
-        ks999_autoScrollNextSyncNativeModule(self, YES);
-    } @catch (__unused NSException *exception) {
-        // Feed-ID probing/rearming is optional and never alters native results.
+        return %orig(feed);
+    } @finally {
+        ks999_nextRequest = saved;
     }
 }
 
-- (void)observeStatusEvents {
-    ks999_autoScrollNextSyncNativeModule(self, NO);
+- (BOOL)needSwitchNext {
+    const void *requested = ks999_nextTake(&ks999_nextRequest, (__bridge const void *)self);
+    BOOL native = %orig;
+    return native || (requested && ks999_nextOffer((id)self, requested));
+}
+
+- (void)cancelAutoSwitchNext {
+    ks999_nextCancel((id)self);
     %orig;
+}
+
+- (void)cancelOpenAutoPlayNext {
+    ks999_nextCancel((id)self);
+    %orig;
+}
+
+- (void)resetFeed:(id)feed {
+    NSString *token = nil;
+    BOOL replaced = NO;
+    @try {
+        if (NSThread.isMainThread && object_getClass(self) == ks999_autoScrollNextTipsClass) {
+            token = ks999_nextCancelledID(self);
+            if (token && !token.length) {
+                id old = [(id<KS999NextManagerAccess>)self feed];
+                replaced = old && old != feed;
+            }
+        }
+    } @catch (__unused NSException *exception) {
+        token = nil;
+    }
+    %orig(feed);
+    if (token) ks999_nextDidReset((id)self, feed, token, replaced);
 }
 
 %end
@@ -632,23 +493,26 @@ static BOOL ks999_installAutoScrollNextMethodGate(Class componentManagerClass,
     if (!componentManagerClass || !moduleClass || !normalVideoClass || !adVideoClass ||
         !adPredictActorClass || !ks999_autoScrollNextTipsClass ||
         !ks999_autoScrollNextControllerClass || !ks999_autoScrollNextItemClass) return NO;
-    KS999AutoScrollNextInterface *moduleInterface =
-        ks999_autoScrollNextModuleInterface(moduleClass);
-    KS999AutoScrollNextInterface *managerInterface =
-        ks999_autoScrollNextManagerInterface(ks999_autoScrollNextTipsClass);
-    return moduleInterface && moduleInterface->valid &&
-           managerInterface && managerInterface->valid &&
-           ks999_autoScrollNextHasEncoding(componentManagerClass,
+    Class tips = ks999_autoScrollNextTipsClass;
+    return ks999_autoScrollNextHasEncoding(componentManagerClass,
                sel_registerName("loadComponents:"), NO, "v24@0:8@16") &&
            ks999_autoScrollNextHasEncoding(ks999_autoScrollNextItemClass,
                sel_registerName("itemWithClass:"), YES, "@24@0:8#16") &&
            ks999_autoScrollNextHasEncoding(moduleClass,
                sel_registerName("initWithComponentInitiateContext:"), NO, "@24@0:8@16") &&
-           ks999_autoScrollNextHasEncoding(moduleClass,
-               sel_registerName("updateWithFeed:loopCount:playTime:totalDuration:"),
-               NO, "v48@0:8@16q24d32d40") &&
-           ks999_autoScrollNextHasEncoding(moduleClass,
-               sel_registerName("enableSwitchNextWithFeed:"), NO, "B24@0:8@16") &&
+           ks999_autoScrollNextHasEncoding(moduleClass, @selector(manager), NO, "@16@0:8") &&
+           ks999_autoScrollNextHasEncoding(moduleClass, @selector(currentFeed), NO, "@16@0:8") &&
+           ks999_autoScrollNextHasEncoding(moduleClass, @selector(isPlay), NO, "B16@0:8") &&
+           ks999_autoScrollNextHasEncoding(moduleClass, @selector(isEnterBackground), NO, "B16@0:8") &&
+           ks999_autoScrollNextHasEncoding(moduleClass, @selector(inCleanScreenMode), NO, "B16@0:8") &&
+           ks999_autoScrollNextHasEncoding(moduleClass, @selector(checkAutoPlayEnable), NO, "B16@0:8") &&
+           ks999_autoScrollNextHasEncoding(tips, @selector(delegate), NO, "@16@0:8") &&
+           ks999_autoScrollNextHasEncoding(tips, @selector(feed), NO, "@16@0:8") &&
+           ks999_autoScrollNextHasEncoding(tips, sel_registerName("enableSwitchNextWithFeed:"), NO, "B24@0:8@16") &&
+           ks999_autoScrollNextHasEncoding(tips, sel_registerName("needSwitchNext"), NO, "B16@0:8") &&
+           ks999_autoScrollNextHasEncoding(tips, sel_registerName("cancelAutoSwitchNext"), NO, "v16@0:8") &&
+           ks999_autoScrollNextHasEncoding(tips, sel_registerName("cancelOpenAutoPlayNext"), NO, "v16@0:8") &&
+           ks999_autoScrollNextHasEncoding(tips, sel_registerName("resetFeed:"), NO, "v24@0:8@16") &&
            ks999_autoScrollNextHasEncoding(normalVideoClass,
                sel_registerName("enableAutoPlayNextInNormalScreen"), NO, "B16@0:8") &&
            ks999_autoScrollNextHasEncoding(adVideoClass,
@@ -675,12 +539,17 @@ BOOL ks999_installAutoScrollNextHooks(void) {
         ks999_autoScrollNextModuleClass = moduleClass;
         %init(KS999AutoScrollNextEntry,
               KS999KwaiAutoScrollNextComponentManager = componentManagerClass,
-              KS999KwaiAutoSwitchNextModule = moduleClass,
+              KS999KwaiNextTips = ks999_autoScrollNextTipsClass,
               KS999AutoScrollNextNormalVideoPage = normalVideoClass,
               KS999AutoScrollNextAdVideoPage = adVideoClass,
               KS999AutoScrollNextAdPredictActor = adPredictActorClass);
+        @try {
+            ks999_installNextLiveIfAvailable();
+        } @catch (__unused NSException *exception) {
+            // 可选落点接口异常也完成主组注册，不会重复装配。
+        }
         installed = YES;
-        return YES; // Registration only; native gates and lifecycle stay authoritative.
+        return YES;
     } @catch (__unused NSException *exception) {
         return NO;
     }

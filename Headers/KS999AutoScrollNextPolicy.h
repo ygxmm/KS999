@@ -4,151 +4,67 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-/* Internal, header-only production rules; no exported runtime API.
- * The caller serializes access and supplies exception-contained native IO.
- * A policy belongs to ONE live manager, not to the module that returns it.
+/* 仅描述原生 enableSwitchNextWithFeed: 同步调用中的一次读取。
+ * 两个地址只用于比较；不持有对象，也不把它们带到下一次回调。
  */
-enum { KS999AutoScrollNextFlagCount = 2 };
-typedef enum {
-    KS999AutoScrollNextClean = 0,
-    KS999AutoScrollNextEnableUncertain,
-    KS999AutoScrollNextApplied,
-    KS999AutoScrollNextReturnUncertain
-} KS999AutoScrollNextWrite;
-
 typedef struct {
-    bool original;
-    /* A successful read is the only proof that `original` is a native value.
-     * A failed read leaves this false so the next sync retries instead of
-     * treating the flag as a no-op ("native already true").
-     */
-    bool observed;
-    KS999AutoScrollNextWrite write;
-} KS999AutoScrollNextFlag;
+    const void *manager;
+    const void *feed;
+} KS999NextRequest;
 
-typedef struct {
-    const void *managerIdentity;
-    bool enabledPeriod;
-    bool activationOK;
-    bool synchronizing;
-    KS999AutoScrollNextFlag flags[KS999AutoScrollNextFlagCount];
-} KS999AutoScrollNextPolicy;
-
-/* Start a fresh authorization period only when the adapter has two valid,
- * matching logical feed IDs and proves that they differ from the binding's
- * remembered ID. Preserve manager identity and discard every prior-feed
- * snapshot so the next ON sync reads current live native flags. */
-static inline bool ks999_autoScrollNextPolicyRebind(
-    KS999AutoScrollNextPolicy *s, bool identitiesValid,
-    bool identitiesMatch, bool identityChanged) {
-    if (!s || !identitiesValid || !identitiesMatch || !identityChanged ||
-        s->synchronizing) return false;
-    s->enabledPeriod = false;
-    s->activationOK = false;
-    for (unsigned i = 0; i < KS999AutoScrollNextFlagCount; ++i)
-        s->flags[i] = (KS999AutoScrollNextFlag){0};
-    return true;
+static inline KS999NextRequest ks999_nextBegin(bool enabled, bool mainThread,
+                                               const void *manager, const void *feed) {
+    KS999NextRequest request = {NULL, NULL};
+    if (enabled && mainThread && manager && feed) {
+        request.manager = manager;
+        request.feed = feed;
+    }
+    return request;
 }
 
-typedef struct {
-    const void *managerIdentity;
-    void *context;
-    bool (*read)(void *context, unsigned flag, bool *value);
-    /* false includes a throw AFTER mutation; ownership must already be dirty. */
-    bool (*write)(void *context, unsigned flag, bool value);
-} KS999AutoScrollNextIO;
-
-static inline bool ks999_autoScrollNextHasDirty(const KS999AutoScrollNextPolicy *s) {
-    if (!s) return false;
-    for (unsigned i = 0; i < KS999AutoScrollNextFlagCount; ++i)
-        if (s->flags[i].write != KS999AutoScrollNextClean) return true;
-    return false;
+/* 在调用原 getter 前消费一次，嵌套读取不能继承本次权限。 */
+static inline const void *ks999_nextTake(KS999NextRequest *request, const void *manager) {
+    if (!request || !manager || request->manager != manager) return NULL;
+    const void *feed = request->feed;
+    request->manager = NULL;
+    request->feed = NULL;
+    return feed;
 }
 
-static inline bool ks999_autoScrollNextReturnFlag(KS999AutoScrollNextFlag *flag,
-                                                 unsigned index,
-                                                 const KS999AutoScrollNextIO *io) {
-    if (flag->write == KS999AutoScrollNextClean) {
-        flag->observed = false; // Clean flags are observed again by a new ON period.
-        return true;
-    }
-    bool current;
-    if (!io->read(io->context, index, &current)) return false;
-    /* We only ever acquire false -> true. A different live value is native
-     * ownership/cancellation, not permission to replay an old snapshot.
-     * No-op true values were never acquired, so native false is not undone.
-     */
-    if (!current || current == flag->original) {
-        flag->write = KS999AutoScrollNextClean;
-        flag->observed = false;
-        return true;
-    }
-    flag->write = KS999AutoScrollNextReturnUncertain;
-    if (!io->write(io->context, index, flag->original)) return false;
-    flag->write = KS999AutoScrollNextClean;
-    flag->observed = false;
-    return true;
+static inline bool ks999_nextMatches(const void *requested, const void *bound,
+                                     const void *current, const void *manager,
+                                     const void *moduleManager) {
+    return requested && requested == bound && requested == current &&
+           manager && manager == moduleManager;
 }
 
-static inline bool ks999_autoScrollNextPolicySync(KS999AutoScrollNextPolicy *s,
-                                                 bool enabled,
-                                                 const KS999AutoScrollNextIO *io) {
-    if (!s || !io || !io->managerIdentity || !io->read || !io->write) return false;
-    if (s->managerIdentity && s->managerIdentity != io->managerIdentity) return false;
-    s->managerIdentity = io->managerIdentity;
-    if (s->synchronizing) return true;
-    /* A *successful* ON period is stable: native cancel wins and no read or
-     * setter is repeated until a new OFF/ON period. A period that never
-     * finished activating must keep trying, otherwise one early failure (for
-     * example a manager that is still being wired up) would leave the module
-     * unauthorized for the whole session. Retries only touch unsettled flags;
-     * a flag that already reached Applied is never replayed after a native
-     * cancel.
-     */
-    if (enabled && s->enabledPeriod && s->activationOK) return true;
-    s->synchronizing = true;
-    s->enabledPeriod = enabled;
-    bool ok = true;
-    if (!enabled) {
-        for (unsigned i = 0; i < KS999AutoScrollNextFlagCount; ++i) {
-            if (!ks999_autoScrollNextReturnFlag(&s->flags[i], i, io)) ok = false;
-        }
-        s->activationOK = false;
-    } else {
-        for (unsigned i = 0; i < KS999AutoScrollNextFlagCount; ++i) {
-            KS999AutoScrollNextFlag *flag = &s->flags[i];
-            /* A failed prior return must not be snapshotted as native state. */
-            if (flag->write == KS999AutoScrollNextReturnUncertain) {
-                if (!ks999_autoScrollNextReturnFlag(flag, i, io)) ok = false;
-            }
-            if (flag->write == KS999AutoScrollNextApplied) continue;
-            if (flag->write == KS999AutoScrollNextEnableUncertain) {
-                if (io->write(io->context, i, true))
-                    flag->write = KS999AutoScrollNextApplied;
-                else
-                    ok = false;
-                continue;
-            }
-            /* Clean without a successful read: retry the snapshot. Clean with
-             * observed == true means the native value was already true, so the
-             * enhancement never owned it and must not reacquire it later.
-             */
-            if (flag->observed) continue;
-            bool current;
-            if (!io->read(io->context, i, &current)) { ok = false; continue; }
-            flag->observed = true;
-            flag->original = current;
-            if (current) continue; // No write means no restoration ownership.
-            flag->write = KS999AutoScrollNextEnableUncertain;
-            if (io->write(io->context, i, true))
-                flag->write = KS999AutoScrollNextApplied;
-            else
-                ok = false; // Preserve possible mutation even when IO throws.
-        }
-        s->activationOK = ok;
+static inline bool ks999_nextCanOffer(bool enabled, bool validID, bool cancelled,
+                                      bool playing, bool background, bool clean,
+                                      bool sceneAllows) {
+    return enabled && validID && !cancelled && playing && !background && !clean && sceneAllows;
+}
+
+/* 没有旧 ID 的取消只能由一次可验证的换条解除。 */
+static inline bool ks999_nextClearCancel(bool hasCancel, bool validReset,
+                                        bool hasOldID, bool sameID, bool replacedFeed) {
+    return hasCancel && validReset && (hasOldID ? !sameID : replacedFeed);
+}
+
+/* 原生已决定从视频自动向前翻一条时，只跳过数据源明确标成直播的连续项。
+ * 不访问尚未加载的索引；空值、未知卡片或直播直至列表末尾都保留原目标。 */
+typedef enum { KS999NextUnknown, KS999NextLive, KS999NextWork } KS999NextKind;
+typedef KS999NextKind (*KS999NextReadItem)(void *, long long);
+
+static inline long long ks999_nextDestination(bool automatic, bool settled, long long current,
+        long long target, long long count, KS999NextReadItem read, void *source) {
+    if (!automatic || !settled || !read || !source || current < 0 || current >= count ||
+        target != current + 1 || target >= count) return target;
+    for (long long i = target; i < count; ++i) {
+        KS999NextKind kind = read(source, i);
+        if (kind == KS999NextWork) return i;
+        if (kind != KS999NextLive) break;
     }
-    s->synchronizing = false;
-    return ok;
+    return target;
 }
 
 /* Assembly belongs to one weak (componentManager, moduleContext) binding.
