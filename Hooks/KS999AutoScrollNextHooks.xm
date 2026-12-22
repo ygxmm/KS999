@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <dispatch/dispatch.h>
+#import <limits.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <string.h>
@@ -288,6 +289,7 @@ static BOOL ks999_nextOffer(id<KS999NextManagerAccess> owner, const void *reques
 - (long long)currentIndex;
 - (long long)itemsCount;
 - (id)feedInfoAtIndex:(long long)index;
+- (BOOL)isValidityFeedWithIndex:(long long)index;
 - (BOOL)isValidityLiveFeedWithIndex:(long long)index;
 @end
 
@@ -295,58 +297,21 @@ static BOOL ks999_nextOffer(id<KS999NextManagerAccess> owner, const void *reques
 - (id)currentItem;
 - (id)showingItem;
 - (id)viewIfLoaded;
+- (void)scrollToIndex:(long long)index animated:(BOOL)animated reason:(id)reason;
 - (id)dataSource;
 - (id)tableView;
 @end
 
-static Class ks999_nextFeedClass, ks999_nextLiveClass, ks999_nextVideoItemClass;
-static __thread const void *ks999_nextController;
+static Class ks999_nextFeedClass, ks999_nextLiveClass;
 
 static KS999NextKind ks999_nextReadItem(void *source, long long index) {
     id<KS999NextSource> data = (__bridge id)source;
     id feed = [data feedInfoAtIndex:index];
     if ([feed isKindOfClass:ks999_nextLiveClass])
         return [data isValidityLiveFeedWithIndex:index] ? KS999NextLive : KS999NextUnknown;
-    return [feed isKindOfClass:ks999_nextFeedClass] ? KS999NextWork : KS999NextUnknown;
-}
-
-static const void *ks999_nextOwner(id module) {
-    @try {
-        id owner = nil;
-        if (!NSThread.isMainThread || !ks999_isAutoScrollNextEnabled() ||
-            !ks999_autoScrollNextReadObject(module, "context", &owner) ||
-            object_getClass(owner) != ks999_autoScrollNextControllerClass) return NULL;
-        return (__bridge const void *)owner;
-    } @catch (__unused NSException *exception) {
-        return NULL;
-    }
-}
-
-static long long ks999_nextIndex(id<KS999NextController> owner, long long target) {
-    @try {
-        id item = [owner currentItem];
-        if (![item isKindOfClass:ks999_nextVideoItemClass]) return target;
-        UIScrollView *table = [owner tableView];
-        if (![table isKindOfClass:[UIScrollView class]] || !table.window || table.tracking ||
-            table.dragging || table.decelerating) return target;
-        id<KS999NextSource> data = [owner dataSource];
-        Class cls = object_getClass(data);
-        if (!cls ||
-            !ks999_autoScrollNextHasEncoding(cls, @selector(currentIndex), NO, "q16@0:8") ||
-            !ks999_autoScrollNextHasEncoding(cls, @selector(itemsCount), NO, "q16@0:8") ||
-            !ks999_autoScrollNextHasEncoding(cls, @selector(feedInfoAtIndex:), NO, "@24@0:8q16") ||
-            !ks999_autoScrollNextHasEncoding(cls, @selector(isValidityLiveFeedWithIndex:), NO, "B24@0:8q16"))
-            return target;
-        long long current = [data currentIndex], count = [data itemsCount];
-        long long next = ks999_nextDestination(ks999_isAutoScrollNextEnabled(), YES,
-            current, target, count, ks999_nextReadItem, (__bridge void *)data);
-        if (next == target || [owner currentItem] != item || [owner dataSource] != data ||
-            [data currentIndex] != current || [data itemsCount] != count ||
-            !ks999_isAutoScrollNextEnabled()) return target;
-        return next;
-    } @catch (__unused NSException *exception) {
-        return target;
-    }
+    if ([feed isKindOfClass:ks999_nextFeedClass])
+        return [data isValidityFeedWithIndex:index] ? KS999NextWork : KS999NextUnknown;
+    return KS999NextUnknown;
 }
 
 @protocol KS999NextLiveItemAccess <NSObject>
@@ -354,7 +319,6 @@ static long long ks999_nextIndex(id<KS999NextController> owner, long long target
 - (id)feedLiveViewController;
 - (id)liveFeed;
 - (BOOL)isModeTypePreview;
-- (void)scrollToNextItemWithAnimated:(BOOL)animated ignoreLiveFeed:(BOOL)ignoreLiveFeed autoPlay:(BOOL)autoPlay;
 @end
 
 @protocol KS999NextLiveEmbedAccess <NSObject>
@@ -376,6 +340,63 @@ static long long ks999_nextIndex(id<KS999NextController> owner, long long target
 @end
 
 static char ks999_nextLivePreviewStateKey;
+
+static long long ks999_nextLiveDestination(id<KS999NextController> owner,
+                                               id expectedItem, id expectedFeed) {
+    @try {
+        if (!owner || !expectedItem || !expectedFeed ||
+            object_getClass(owner) != ks999_autoScrollNextControllerClass ||
+            !ks999_nextLiveItemClass || [owner currentItem] != expectedItem ||
+            [owner showingItem] != expectedItem ||
+            ![expectedItem isKindOfClass:ks999_nextLiveItemClass] ||
+            [(id<KS999NextLiveItemAccess>)expectedItem grootControllerContext] != owner ||
+            [(id<KS999NextLiveItemAccess>)expectedItem liveFeed] != expectedFeed ||
+            ![(id<KS999NextLiveItemAccess>)expectedItem isModeTypePreview] ||
+            !ks999_isAutoScrollNextEnabled() ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive)
+            return -1;
+        id<KS999NextLiveEmbedAccess> embed =
+            [(id<KS999NextLiveItemAccess>)expectedItem feedLiveViewController];
+        if (![embed isKindOfClass:ks999_nextEmbedClass] || ![embed isModeTypePreview] ||
+            [embed isDetailLive] || [embed isSmallScreenBrowsing] ||
+            ![embed isContainerViewShowing] || [embed itemDelegate] != expectedItem) return -1;
+        UIView *view = [owner viewIfLoaded];
+        UIScrollView *table = [owner tableView];
+        if (!view.window || ![table isKindOfClass:[UIScrollView class]] || !table.window ||
+            table.tracking || table.dragging || table.decelerating) return -1;
+        id<KS999NextSource> data = [owner dataSource];
+        Class cls = object_getClass(data);
+        if (!cls ||
+            !ks999_autoScrollNextHasEncoding(cls, @selector(currentIndex), NO, "q16@0:8") ||
+            !ks999_autoScrollNextHasEncoding(cls, @selector(itemsCount), NO, "q16@0:8") ||
+            !ks999_autoScrollNextHasEncoding(cls, @selector(feedInfoAtIndex:), NO, "@24@0:8q16") ||
+            !ks999_autoScrollNextHasEncoding(cls, @selector(isValidityFeedWithIndex:), NO, "B24@0:8q16") ||
+            !ks999_autoScrollNextHasEncoding(cls, @selector(isValidityLiveFeedWithIndex:), NO, "B24@0:8q16")) return -1;
+        long long current = [data currentIndex], count = [data itemsCount];
+        if (current < 0 || current >= count || current == LLONG_MAX || current + 1 >= count)
+            return -1;
+        id currentFeed = [data feedInfoAtIndex:current];
+        NSString *expectedID = ks999_nextFeedID(expectedFeed);
+        NSString *currentID = ks999_nextFeedID(currentFeed);
+        if (![currentFeed isKindOfClass:ks999_nextLiveClass] ||
+            ![data isValidityLiveFeedWithIndex:current] || !expectedID || !currentID ||
+            ![expectedID isEqualToString:currentID]) return -1;
+        long long next = ks999_nextLivePlaybackDestination(current, count,
+            ks999_nextReadItem, (__bridge void *)data);
+        if (next < 0 || ks999_nextReadItem((__bridge void *)data, next) == KS999NextUnknown)
+            return -1;
+        if ([owner dataSource] != data || [owner currentItem] != expectedItem ||
+            [owner showingItem] != expectedItem ||
+            [(id<KS999NextLiveItemAccess>)expectedItem liveFeed] != expectedFeed ||
+            [data currentIndex] != current || [data itemsCount] != count ||
+            !ks999_isAutoScrollNextEnabled() ||
+            UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+            table.tracking || table.dragging || table.decelerating) return -1;
+        return next;
+    } @catch (__unused NSException *exception) {
+        return -1;
+    }
+}
 
 static void ks999_nextStopLivePreviewTimer(id item) {
     if (!item) return;
@@ -481,11 +502,16 @@ static void ks999_nextStartLivePreviewTimer(id item) {
                 ks999_nextStopLivePreviewTimer(currentItem);
                 return;
             }
+            long long destination = ks999_nextLiveDestination(heldOwner, heldItem, heldFeed);
             ks999_nextStopLivePreviewTimer(currentItem);
+            if (destination < 0) return;
             @try {
-                [heldItem scrollToNextItemWithAnimated:YES ignoreLiveFeed:YES autoPlay:YES];
+                /* Directly page the feed to the next ordinary work. Do not call
+                 * KSSLiveSlideViewItem's autoPlay path: that path can open the
+                 * live room instead of keeping this feature in the feed. */
+                [heldOwner scrollToIndex:destination animated:YES reason:nil];
             } @catch (__unused NSException *exception) {
-                // Native live paging remains authoritative if the preview disappeared.
+                // Native feed paging remains authoritative if the target changed.
             }
         });
         dispatch_resume(timer);
@@ -519,44 +545,18 @@ static void ks999_nextStartLivePreviewTimer(id item) {
 }
 %end
 
-%hook KS999KwaiNextScroll
-- (void)handlerForAutoPlayNextInNormalScreen {
-    const void *saved = ks999_nextController;
-    ks999_nextController = ks999_nextOwner(self);
-    @try {
-        %orig;
-    } @finally {
-        ks999_nextController = saved;
-    }
-}
-%end
-
-%hook KS999KwaiNextController
-- (void)scrollToIndex:(long long)index animated:(BOOL)animated reason:(id)reason {
-    long long destination = index;
-    if (ks999_nextController == (__bridge const void *)self) {
-        ks999_nextController = NULL;
-        if (animated) destination = ks999_nextIndex((id)self, index);
-    }
-    %orig(destination, animated, reason);
-}
-%end
 %end
 
 static void ks999_installNextLiveIfAvailable(void) {
     if (ks999_nextLiveInstalled) return;
-    Class scroll = objc_lookUpClass("KSGRKwaiScrollModule");
     Class owner = ks999_autoScrollNextControllerClass;
     Class liveItem = objc_lookUpClass("KSSLiveSlideViewItem");
     Class embed = objc_lookUpClass("KSTEmbedLiveViewController");
     ks999_nextFeedClass = objc_lookUpClass("KSFeed");
     ks999_nextLiveClass = objc_lookUpClass("KSLiveFeed");
-    ks999_nextVideoItemClass = objc_lookUpClass("KSGRTabBarFeedDetailViewItem");
     ks999_nextLiveItemClass = liveItem;
     ks999_nextEmbedClass = embed;
-    if (!ks999_nextFeedClass || !ks999_nextLiveClass || !ks999_nextVideoItemClass ||
-        !liveItem || !embed ||
-        !ks999_autoScrollNextHasEncoding(scroll, sel_registerName("handlerForAutoPlayNextInNormalScreen"), NO, "v16@0:8") ||
+    if (!ks999_nextFeedClass || !ks999_nextLiveClass || !liveItem || !embed ||
         !ks999_autoScrollNextHasEncoding(owner, sel_registerName("scrollToIndex:animated:reason:"), NO, "v36@0:8q16B24@28") ||
         !ks999_autoScrollNextHasEncoding(owner, @selector(currentItem), NO, "@16@0:8") ||
         !ks999_autoScrollNextHasEncoding(owner, @selector(showingItem), NO, "@16@0:8") ||
@@ -571,16 +571,12 @@ static void ks999_installNextLiveIfAvailable(void) {
         !ks999_autoScrollNextHasEncoding(liveItem, @selector(grootControllerContext), NO, "@16@0:8") ||
         !ks999_autoScrollNextHasEncoding(liveItem, @selector(feedLiveViewController), NO, "@16@0:8") ||
         !ks999_autoScrollNextHasEncoding(liveItem, @selector(liveFeed), NO, "@16@0:8") ||
-        !ks999_autoScrollNextHasEncoding(liveItem, sel_registerName("scrollToNextItemWithAnimated:ignoreLiveFeed:autoPlay:"), NO, "v28@0:8B16B20B24") ||
         !ks999_autoScrollNextHasEncoding(embed, @selector(itemDelegate), NO, "@16@0:8") ||
         !ks999_autoScrollNextHasEncoding(embed, @selector(isModeTypePreview), NO, "B16@0:8") ||
         !ks999_autoScrollNextHasEncoding(embed, @selector(isDetailLive), NO, "B16@0:8") ||
         !ks999_autoScrollNextHasEncoding(embed, @selector(isSmallScreenBrowsing), NO, "B16@0:8") ||
         !ks999_autoScrollNextHasEncoding(embed, @selector(isContainerViewShowing), NO, "B16@0:8")) return;
-    %init(KS999NextLiveEntry,
-          KS999KwaiNextScroll = scroll,
-          KS999KwaiNextController = owner,
-          KS999KwaiNextLiveItem = liveItem);
+    %init(KS999NextLiveEntry, KS999KwaiNextLiveItem = liveItem);
     ks999_nextLiveInstalled = YES;
 }
 

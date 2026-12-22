@@ -88,43 +88,20 @@ static KS999NextKind readRow(void *p,long long i) {
     ++list->reads;
     return list->items[i]=='L'?KS999NextLive:list->items[i]=='V'?KS999NextWork:KS999NextUnknown;
 }
-static void observed_consecutive_live_rows(void) {
-    List list={"VVVVVVVVVLLLVV",0};
-    assert(ks999_nextDestination(true,true,8,9,14,readRow,&list)==12);
-    assert(list.reads==4);
-}
-static void manual_or_unsettled_no_reads(void) {
-    List list={"VLV",0};
-    assert(ks999_nextDestination(false,true,0,1,3,readRow,&list)==1);
-    assert(ks999_nextDestination(true,false,0,1,3,readRow,&list)==1);
-    assert(list.reads==0);
-}
-static void only_immediate_forward_target(void) {
+static void each_live_preview_gets_its_own_ten_seconds(void) {
     List list={"VLLV",0};
-    assert(ks999_nextDestination(true,true,0,2,4,readRow,&list)==2);
-    assert(ks999_nextDestination(true,true,2,1,4,readRow,&list)==1);
-    assert(ks999_nextDestination(true,true,2,2,4,readRow,&list)==2);
-    assert(list.reads==0);
-}
-static void bounds_and_tail(void) {
-    List l={"VLL",0};
-    assert(ks999_nextDestination(true,true,-1,0,3,readRow,&l)==0);
-    assert(ks999_nextDestination(true,true,LLONG_MAX,1,LLONG_MAX,readRow,&l)==1);
-    assert(ks999_nextDestination(true,true,2,3,3,readRow,&l)==3);
-    assert(l.reads==0);
-    assert(ks999_nextDestination(true,true,0,1,3,readRow,&l)==1 && l.reads==2);
-}
-static void unknown_cards_are_not_skipped(void) {
-    List list={"VL?V",0};
-    assert(ks999_nextDestination(true,true,0,1,4,readRow,&list)==1);
-    assert(list.reads==2);
-}
-static void work_and_single_live(void) {
-    List list={"VVLV",0};
-    assert(ks999_nextDestination(true,true,0,1,4,readRow,&list)==1);
+    assert(ks999_nextLivePlaybackDestination(0,4,readRow,&list)==1);
     assert(list.reads==1);
-    assert(ks999_nextDestination(true,true,1,2,4,readRow,&list)==3);
+    assert(ks999_nextLivePlaybackDestination(1,4,readRow,&list)==2);
+    assert(list.reads==2);
+    assert(ks999_nextLivePlaybackDestination(2,4,readRow,&list)==3);
     assert(list.reads==3);
+    assert(ks999_nextLivePlaybackDestination(3,4,readRow,&list)==-1);
+    assert(ks999_nextLivePlaybackDestination(-1,4,readRow,&list)==-1);
+    assert(ks999_nextLivePlaybackDestination(LLONG_MAX,LLONG_MAX,readRow,&list)==-1);
+    List unknown={"V?V",0};
+    assert(ks999_nextLivePlaybackDestination(0,3,readRow,&unknown)==-1);
+    assert(unknown.reads==1);
 }
 
 /* These execute the production assembly decisions/reservations. Native Item
@@ -328,12 +305,7 @@ int main(void) {
     RUN(every_scene_gate_is_required);
     RUN(cancel_is_not_a_tip_reset);
     RUN(same_feed_cancel_then_rebind);
-    RUN(observed_consecutive_live_rows);
-    RUN(manual_or_unsettled_no_reads);
-    RUN(only_immediate_forward_target);
-    RUN(bounds_and_tail);
-    RUN(unknown_cards_are_not_skipped);
-    RUN(work_and_single_live);
+    RUN(each_live_preview_gets_its_own_ten_seconds);
     RUN(live_preview_timer_counts_only_active_ticks);
     RUN(live_preview_timer_requires_same_visible_preview);
     RUN(missing_target_requests_one_native_descriptor);
@@ -348,6 +320,6 @@ int main(void) {
     RUN(reservation_cleanup_is_safe_after_native_failure);
     RUN(reservation_cleanup_is_safe_after_preparation_failure);
     RUN(replacement_owner_respects_same_context_service_and_pending);
-    puts("29 production-policy cases passed (17 decision/landing + 12 assembly); ObjC/runtime lifecycle not executed");
+    puts("24 production-policy cases passed (12 live/decision + 12 assembly); ObjC/runtime lifecycle not executed");
     return 0;
 }

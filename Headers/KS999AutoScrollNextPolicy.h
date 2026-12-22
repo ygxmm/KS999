@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <limits.h>
 
 /* 仅描述原生 enableSwitchNextWithFeed: 同步调用中的一次读取。
  * 两个地址只用于比较；不持有对象，也不把它们带到下一次回调。
@@ -67,21 +68,14 @@ static inline bool ks999_nextClearCancel(bool hasCancel, bool validReset,
     return hasCancel && validReset && (hasOldID ? !sameID : replacedFeed);
 }
 
-/* 原生已决定从视频自动向前翻一条时，只跳过数据源明确标成直播的连续项。
- * 不访问尚未加载的索引；空值、未知卡片或直播直至列表末尾都保留原目标。 */
+/* Each live preview gets ten seconds before advancing one row. */
 typedef enum { KS999NextUnknown, KS999NextLive, KS999NextWork } KS999NextKind;
 typedef KS999NextKind (*KS999NextReadItem)(void *, long long);
-
-static inline long long ks999_nextDestination(bool automatic, bool settled, long long current,
-        long long target, long long count, KS999NextReadItem read, void *source) {
-    if (!automatic || !settled || !read || !source || current < 0 || current >= count ||
-        target != current + 1 || target >= count) return target;
-    for (long long i = target; i < count; ++i) {
-        KS999NextKind kind = read(source, i);
-        if (kind == KS999NextWork) return i;
-        if (kind != KS999NextLive) break;
-    }
-    return target;
+static inline long long ks999_nextLivePlaybackDestination(long long current,
+        long long count, KS999NextReadItem read, void *source) {
+    if (!read || !source || current < 0 || current >= count || current == LLONG_MAX ||
+        current + 1 >= count) return -1;
+    return read(source, current + 1) == KS999NextUnknown ? -1 : current + 1;
 }
 
 /* Assembly belongs to one weak (componentManager, moduleContext) binding.

@@ -54,8 +54,6 @@ class UIContracts(unittest.TestCase):
             ('KS999KwaiNextTips', 'cancelAutoSwitchNext'),
             ('KS999KwaiNextTips', 'cancelOpenAutoPlayNext'),
             ('KS999KwaiNextTips', 'resetFeed:'),
-            ('KS999KwaiNextScroll', 'handlerForAutoPlayNextInNormalScreen'),
-            ('KS999KwaiNextController', 'scrollToIndex:animated:reason:'),
             ('KS999KwaiNextLiveItem', 'didAppearViewItem:'),
             ('KS999KwaiNextLiveItem', 'didDisappearViewItem:'),
             ('KS999KwaiNextLiveItem', 'containerItemDidStartPlay:'),

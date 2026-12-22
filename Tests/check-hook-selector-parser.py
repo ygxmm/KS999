@@ -210,11 +210,9 @@ class HookSelectorContractTests(unittest.TestCase):
     def test_duplicate_multiline_selector_in_new_file_fails_real_contract(self):
         with self.assertRaisesRegex(AssertionError, 'First has 2, Second has 1'):
             self._check_real_contract('''
-                %hook KS999KwaiNextController
-                - (void)scrollToIndex:(long long)index
-                    animated:(BOOL)animated /* preserve duplicate counts */
-
-                    reason:(id)reason {}
+                %hook KS999KwaiStartupMuteManager
+                - (void)setMunualOpen:(BOOL)open
+                    reason:(id)reason /* preserve duplicate counts */ {}
                 %end
             ''')
 

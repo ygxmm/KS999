@@ -11,17 +11,14 @@ KS999 独立开关 `com.ygxmm.ks999.auto_scroll_next` 默认关闭。只保存�
 
 ## 自动翻页途中出现直播
 
-常规屏幕自动播放进入 `KSGRKwaiScrollModule -handlerForAutoPlayNextInNormalScreen` 后，仅在同线程、同控制器的原生 `scrollToIndex:animated:reason:` 调用中考虑修改目标索引。只处理视频条目向下一条的动画请求，不改变手动滑动。原动画和原因参数透传，原生分页只调用一次。
-
-对已加载的连续 `KSLiveFeed` 逐项核实 `isValidityLiveFeedWithIndex:`，目标改为后面首个可识别的普通作品。用户正在拖动、离窗、遇到未知卡片、列表尾部没有后续作品或数据源身份变化时，保留原请求。不会删除直播条目，不会主动离开手动进入的直播间。直播相关接口不兼容时，普通视频功能仍可使用。
+保留快手正常的视频自动下一条判定，不从 `KSGRKwaiScrollModule -handlerForAutoPlayNextInNormalScreen` 中介入索引。此前两处实现一处会让普通视频一碰到直播就立即跳过，另一处直播条目计时后把 `autoPlay:YES` 传给 live-item/adapter 翻页；用户的真机反馈是后者进入直播间而不是留在推荐流。这两条提前写/跳路径现已删除。
 
 ## 直播预览十秒跳过
 
-如果自动滑动开关开启，`KSSLiveSlideViewItem` 进入同一精选页的直播预览后开始主队列 1 秒节拍；同一条目、同一 `KSLiveFeed`、同一控制器仍可见，前台稳定且不是直播详情/小窗时才累计。累计满 10 秒调用快手原生 `scrollToNextItemWithAnimated:ignoreLiveFeed:autoPlay:`，并交给原生连续直播过滤；不改列表、不自动进入直播详情。
+如果自动滑动开关开启，`KSSLiveSlideViewItem` 当前可见、确认为同一 `KSLiveFeed` 且处于 `KSTEmbedLiveViewController` 直播预览时，启动每秒一次的前台计时。满 10 秒后通过**同一个** `KSGRKwaiController -scrollToIndex:animated:reason:` 直接前进数据源一条；不调用 live-item/adapter 的 `autoPlay` 翻页，所以不会为了跳过而进入直播间。若下一项仍是直播，它会成为新的当前预览，从自己的十秒重新计时，然后再前进一步；未知项、索引/数据源变化或列表尾部则不盲跳。
 
-用户手动拖动、预览消失、条目复用、切换作品、进入后台、关闭开关或身份不一致都会停止/暂停这次计时；不会把旧计时带到新直播。直播类和预览类 ABI 缺失时，普通视频自动滑动仍保留。
-
-
+启动和到点都复核 owner、item、live Feed ID、数据源、索引、数量、前台、窗口及手动拖动状态。条目消失/复用、改成详情/小窗、用户拖动、关开关会取消；后台暂停。直播项保留在列表中；普通视频到直播预览使用原生默认行为。
+## 验证与边界
 - 旧版 v62 上定点临验：原两个标志同时置真仍不翻页。只临时令 `needSwitchNext` 为真时，原生判断通过并启动下一条；随后改为只影响同步读取，观察到连续三条视频通过原生判断，最后落到 `KSSLiveSlideViewItem`。临验已撤销，不等于正式包验收。
 - 当次精选数据源第 9、10、11 项为直播，第 12 项是作品（从 0 计）。直播跳过的设备复验没有命中有效自动请求，因此只作生产 C 策略与接线回归，不宣称真机已验证。普通视频、连续直播、原生取消和关闭开关需在新版包上复测。
 - 主机执行 29 个生产策略用例（17 个判定/落点/十秒门控、12 个装配）、三类权限 12 组真值组合；真实 Objective-C 派发、窗口、滚动结果不由主机测试证明。

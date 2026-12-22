@@ -210,29 +210,20 @@ class AutoScrollSettingsContracts(unittest.TestCase):
                        'ks999_nextClearCancel(', 'isEqualToString:next'):
             self.assertIn(marker,clear)
 
-    def test_automatic_forward_live_skip_not_user_scroll(self):
-        method = body(HOOK,'- (void)handlerForAutoPlayNextInNormalScreen')
-        self.assertEqual(method.count('%orig'),1)
-        self.assertLess(method.index('ks999_nextOwner('),method.index('%orig;'))
-        self.assertLess(method.index('@finally'),method.index('ks999_nextController = saved;'))
-        index = body(HOOK,'- (void)scrollToIndex:')
-        self.assertEqual(index.count('%orig'),1)
-        self.assertIn('ks999_nextController == (__bridge const void *)self',index)
-        self.assertLess(index.index('ks999_nextController = NULL;'),index.index('ks999_nextIndex('))
-        self.assertIn('%orig(destination, animated, reason);',index)
-        self.assertNotRegex(HOOK, r'\[[^\]]+ scrollToIndex:|removeFromFeeds|setCurrentIndex:|ksgrDidShowItem:')
-        lookup=body(HOOK,'static long long ks999_nextIndex(')
-        for marker in ('ks999_nextVideoItemClass','table.window','table.tracking','table.dragging',
-                       'table.decelerating','ks999_nextDestination(', '[owner currentItem] != item',
-                       '[owner dataSource] != data','[data currentIndex] != current','[data itemsCount] != count',
-                       '"@24@0:8q16"','"B24@0:8q16"','@catch'):
-            self.assertIn(marker, lookup)
-        for marker in ('ks999_nextLiveClass','ks999_nextFeedClass','isValidityLiveFeedWithIndex:index'):
-            self.assertIn(marker,body(HOOK, 'static KS999NextKind ks999_nextReadItem('))
-        gate=body(HOOK,'static void ks999_installNextLiveIfAvailable(')
-        for marker in ('"KSGRKwaiScrollModule"','"KSLiveFeed"','"KSGRTabBarFeedDetailViewItem"',
-                       '"v36@0:8q16B24@28"','"v16@0:8"','%init(KS999NextLiveEntry,'):
-            self.assertIn(marker,gate)
+    def test_native_video_auto_next_can_land_on_live_preview(self):
+        self.assertNotIn('%hook KS999KwaiNextScroll', HOOK)
+        self.assertNotIn('%hook KS999KwaiNextController', HOOK)
+        self.assertNotIn('static long long ks999_nextIndex(', HOOK)
+        self.assertNotIn('ks999_nextDestination(', HOOK)
+        self.assertNotIn('scrollToNextItemWithAnimated:YES ignoreLiveFeed:YES autoPlay:YES', HOOK)
+        live = body(HOOK, 'static long long ks999_nextLiveDestination(')
+        for marker in ('expectedItem', 'expectedFeed', '[owner dataSource] != data',
+                       '[data currentIndex] != current', '[data itemsCount] != count',
+                       'isValidityFeedWithIndex:', 'isValidityLiveFeedWithIndex:',
+                       'ks999_nextLivePlaybackDestination(', 'table.tracking', 'table.dragging',
+                       'table.decelerating', 'UIApplicationStateActive'):
+            self.assertIn(marker, live)
+        self.assertIn('scrollToIndex:animated:reason:', body(HOOK, 'static void ks999_installNextLiveIfAvailable('))
 
     def test_live_preview_has_ten_second_foreground_timer_and_cancels_on_exit(self):
         start = body(HOOK, 'static void ks999_nextStartLivePreviewTimer(')
@@ -242,7 +233,8 @@ class AutoScrollSettingsContracts(unittest.TestCase):
                         'dispatch_source_set_timer', 'NSEC_PER_SEC', 'ks999_nextLiveSkipTick',
                         'UIApplication.sharedApplication.applicationState', 'UIApplicationStateActive',
                         'table.tracking', 'table.dragging', 'table.decelerating',
-                        'scrollToNextItemWithAnimated:YES ignoreLiveFeed:YES autoPlay:YES',
+                        'ks999_nextLiveDestination(heldOwner, heldItem, heldFeed)',
+                        '[heldOwner scrollToIndex:destination animated:YES reason:nil]',
                         'ks999_nextStopLivePreviewTimer'):
             self.assertIn(marker, start)
         for marker in ('grootControllerContext', 'feedLiveViewController', 'liveFeed',
@@ -251,7 +243,7 @@ class AutoScrollSettingsContracts(unittest.TestCase):
                        'viewIfLoaded', 'table.window'):
             self.assertIn(marker, current)
         self.assertIn('dispatch_source_cancel(timer)', stop)
-        live = HOOK[HOOK.index('%hook KS999KwaiNextLiveItem'):HOOK.index('%hook KS999KwaiNextScroll')]
+        live = HOOK[HOOK.index('%hook KS999KwaiNextLiveItem'):HOOK.index('static void ks999_installNextLiveIfAvailable(')]
         for selector in ('didAppearViewItem:', 'didDisappearViewItem:', 'containerItemDidStartPlay:', 'prepareForReuse', 'isModeTypePreview'):
             self.assertIn('- (', live)
             self.assertIn(selector, live)
@@ -262,8 +254,7 @@ class AutoScrollSettingsContracts(unittest.TestCase):
         gate = body(HOOK, 'static void ks999_installNextLiveIfAvailable(')
         for marker in ('"KSSLiveSlideViewItem"', '"KSTEmbedLiveViewController"',
                        'didAppearViewItem:', 'didDisappearViewItem:', 'containerItemDidStartPlay:', 'prepareForReuse',
-                       'scrollToNextItemWithAnimated:ignoreLiveFeed:autoPlay:',
-                       '"v28@0:8B16B20B24"', 'KS999KwaiNextLiveItem = liveItem',
+                       'scrollToIndex:animated:reason:', 'KS999KwaiNextLiveItem = liveItem',
                        'ks999_nextLiveInstalled'):
             self.assertIn(marker, gate + HOOK)
         self.assertNotRegex(HOOK, r'NSTimer|dispatch_after\s*\(|performSelector:withObject:afterDelay')
@@ -451,8 +442,8 @@ class ProductionPolicyBehavior(unittest.TestCase):
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             result = subprocess.run([executable], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(len(re.findall(r"^PASS ", result.stdout, re.MULTILINE)), 29)
-            self.assertIn("29 production-policy cases passed (17 decision/landing + 12 assembly)", result.stdout)
+            self.assertEqual(len(re.findall(r"^PASS ", result.stdout, re.MULTILINE)), 24)
+            self.assertIn("24 production-policy cases passed (12 live/decision + 12 assembly)", result.stdout)
 
     def test_native_failure_cleanup_has_real_production_policy_coverage(self):
         # The host test above calls the SAME begin/end/decision helpers as the
