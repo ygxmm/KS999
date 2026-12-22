@@ -1,4 +1,5 @@
 #import "KS999AlbumWriter.h"
+#import "KS999ShareSavePolicy.h"
 #import <AVFoundation/AVFoundation.h>
 #import <ImageIO/ImageIO.h>
 #import <Photos/Photos.h>
@@ -216,7 +217,17 @@ static NSString *photoSaveFailure(NSError *error) {
             self.saving = NO;
             [NSFileManager.defaultManager removeItemAtURL:fileURL error:NULL];
             if (success) self.saved += 1;
-            else self.lastFailure = photoSaveFailure(error);
+            else {
+                self.lastFailure = photoSaveFailure(error);
+                NSUInteger candidateCount = self.item < self.sources.count ? self.sources[self.item].count : 0;
+                BOOL photoError = error && [error.domain isEqualToString:PHPhotosErrorDomain];
+                if (ks999_shouldRetryInvalidPhotoResource(self.cancelled, photoError, error.code,
+                                                          self.currentCandidateIndex, candidateCount)) {
+                    // The remaining URLs are same-tier originals; retry them before moving on.
+                    [self next];
+                    return;
+                }
+            }
             [self advance];
             [self next];
         });

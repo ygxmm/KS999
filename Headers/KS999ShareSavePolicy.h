@@ -17,6 +17,14 @@ static inline long long ks999_shareIndex(long long page, size_t count) {
     return page >= 0 && (unsigned long long)page < count ? page : -1;
 }
 
+// Only a PhotoKit invalid-resource failure may retry another original, same-tier URL.
+// A terminal error, cancellation, or exhausted candidate list must advance/finish.
+static inline bool ks999_shouldRetryInvalidPhotoResource(bool cancelled, bool photoError,
+                                                           long long code, size_t next,
+                                                           size_t count) {
+    return !cancelled && photoError && code == 3302 && next < count;
+}
+
 // 按实际像素数比较，竖片和横片使用同一规则；相同清晰度优先码率，平局保留源顺序。
 typedef struct { double width, height, bitrate, quality, peak; } KS999Quality;
 static inline int ks999_compareQuality(KS999Quality a, KS999Quality b) {

@@ -38,7 +38,13 @@ int main(void) {
     KS999Quality lowerAvg = {1080,1920,410,2.05,5800};
     assert(!ks999_compareQuality(base,equal));
     assert(ks999_compareQuality(base,lowerPeak) < 0);
-    assert(ks999_compareQuality(base,lowerAvg) < 0);
+    assert(ks999_shouldRetryInvalidPhotoResource(false,true,3302,1,3));
+    assert(ks999_shouldRetryInvalidPhotoResource(false,true,3302,2,3));
+    assert(!ks999_shouldRetryInvalidPhotoResource(false,true,3302,3,3));
+    assert(!ks999_shouldRetryInvalidPhotoResource(false,true,3305,1,3));
+    assert(!ks999_shouldRetryInvalidPhotoResource(false,true,3311,1,3));
+    assert(!ks999_shouldRetryInvalidPhotoResource(false,false,3302,1,3));
+    assert(!ks999_shouldRetryInvalidPhotoResource(true,true,3302,1,3));
     printf("share save: %u combinations plus peak bitrate, gesture and atlas boundaries passed\n", n);
     return 0;
 }

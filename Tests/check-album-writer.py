@@ -23,6 +23,7 @@ checks = {
     "video has complete file container": '"ftyp"' in source and 'hasProtectedContent' in source and 'CGImageSourceGetStatus(src) == kCGImageStatusComplete' in source,
     "video lets PhotoKit infer its UTI": "*outType = video ? nil : uti;" in source,
     "PhotoKit save errors are classified": "PHPhotosErrorDomain" in source and "case 3302" in source and "case 3305" in source and "case 3311" in source,
+    "only 3302 retries remaining same-tier candidates": "ks999_shouldRetryInvalidPhotoResource(self.cancelled, photoError, error.code" in source and "candidateCount" in source,
     "HTTP response validation": "httpResponse.statusCode == 200" in source and "isSafeHTTPSURL(httpResponse.URL)" in source,
     "ImageIO validates raw image bytes": "CGImageSourceCreateWithURL" in source and "UIImage" not in source,
     "AVFoundation validates video track": "tracksWithMediaType:AVMediaTypeVideo" in source,
