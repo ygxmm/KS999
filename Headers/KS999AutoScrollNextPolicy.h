@@ -62,6 +62,19 @@ static inline bool ks999_nextLivePreviewShouldSkip(bool enabled, bool sameOwner,
 /* 只累计同一前台、稳定预览的整秒回调；切离立即作废，后台不计时。 */
 enum { KS999NextLivePreviewSkipDelaySeconds = 10 };
 
+/* A live-play callback may arrive while a feed scroll is still selecting the
+ * live row. Wait without consuming the ten-second budget until that exact item
+ * is current and scrolling has settled; never count a background or drag tick. */
+typedef enum { KS999NextLiveStop = -1, KS999NextLiveWait = 0, KS999NextLiveCount = 1 } KS999NextLiveTimerDisposition;
+static inline KS999NextLiveTimerDisposition ks999_nextLiveTimerDisposition(
+        bool enabled, bool sameOwner, bool sameFeed, bool preview, bool detail,
+        bool small, bool container, bool foreground, bool sameItem, bool settled) {
+    if (!enabled || !sameOwner || !sameFeed || !preview || detail || small || !container)
+        return KS999NextLiveStop;
+    if (!foreground || !sameItem || !settled) return KS999NextLiveWait;
+    return KS999NextLiveCount;
+}
+
 /* 没有旧 ID 的取消只能由一次可验证的换条解除。 */
 static inline bool ks999_nextClearCancel(bool hasCancel, bool validReset,
                                         bool hasOldID, bool sameID, bool replacedFeed) {
@@ -69,13 +82,11 @@ static inline bool ks999_nextClearCancel(bool hasCancel, bool validReset,
 }
 
 /* Each live preview gets ten seconds before advancing one row. */
-typedef enum { KS999NextUnknown, KS999NextLive, KS999NextWork } KS999NextKind;
-typedef KS999NextKind (*KS999NextReadItem)(void *, long long);
 static inline long long ks999_nextLivePlaybackDestination(long long current,
-        long long count, KS999NextReadItem read, void *source) {
-    if (!read || !source || current < 0 || current >= count || current == LLONG_MAX ||
+        long long count) {
+    if (current < 0 || current >= count || current == LLONG_MAX ||
         current + 1 >= count) return -1;
-    return read(source, current + 1) == KS999NextUnknown ? -1 : current + 1;
+    return current + 1;
 }
 
 /* Assembly belongs to one weak (componentManager, moduleContext) binding.

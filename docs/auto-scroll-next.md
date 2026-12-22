@@ -15,10 +15,14 @@ KS999 独立开关 `com.ygxmm.ks999.auto_scroll_next` 默认关闭。只保存�
 
 ## 直播预览十秒跳过
 
-如果自动滑动开关开启，`KSSLiveSlideViewItem` 当前可见、确认为同一 `KSLiveFeed` 且处于 `KSTEmbedLiveViewController` 直播预览时，启动每秒一次的前台计时。满 10 秒后通过**同一个** `KSGRKwaiController -scrollToIndex:animated:reason:` 直接前进数据源一条；不调用 live-item/adapter 的 `autoPlay` 翻页，所以不会为了跳过而进入直播间。若下一项仍是直播，它会成为新的当前预览，从自己的十秒重新计时，然后再前进一步；未知项、索引/数据源变化或列表尾部则不盲跳。
+如果自动滑动开关开启，`KSSLiveSlideViewItem` 当前是控制器的作品项、`KSTEmbedLiveViewController` 仍是预览且未进入详情/小窗，便启动每秒一次的前台计时。满 10 秒后通过同一个 `KSGRKwaiController -scrollToIndex:animated:reason:` 直接前进当前数据源一项；不调用 live-item/adapter 的 `autoPlay` 翻页，所以不会为了跳过而进入直播间。下一项若仍是直播，就让它从自己的十秒重新计时。
 
-启动和到点都复核 owner、item、live Feed ID、数据源、索引、数量、前台、窗口及手动拖动状态。条目消失/复用、改成详情/小窗、用户拖动、关开关会取消；后台暂停。直播项保留在列表中；普通视频到直播预览使用原生默认行为。
+v65 真机只读证据显示：实载确为 v65；直播 Feed 运行时提供 `liveStreamId`，没有 `feedIdString`；直播预览的 `isContainerViewShowing` 可为 `false`，而 `showingItem` 在转场时也可暂时不等于当前直播项。v65 把这些条件作为硬门控，导致计时器没有进入有效累计状态；同时依赖后续行的 Feed getter 不适用于当前 `KSGRThanosHotFeedListDataSource` 返回状态。候选修复移除错误的容器/显示项/后续行门控，使用真实 `liveStreamId` 保持当前直播身份，只在当前索引稳定、前台且未拖动时累计，计满后前进一项。
+
+条目消失/复用、改成详情/小窗、用户拖动、关闭开关会取消；后台不累计。直播项保留在列表中；普通视频到直播预览使用原生默认行为。
+
+## 验证与边界
 ## 验证与边界
 - 旧版 v62 上定点临验：原两个标志同时置真仍不翻页。只临时令 `needSwitchNext` 为真时，原生判断通过并启动下一条；随后改为只影响同步读取，观察到连续三条视频通过原生判断，最后落到 `KSSLiveSlideViewItem`。临验已撤销，不等于正式包验收。
 - 当次精选数据源第 9、10、11 项为直播，第 12 项是作品（从 0 计）。直播跳过的设备复验没有命中有效自动请求，因此只作生产 C 策略与接线回归，不宣称真机已验证。普通视频、连续直播、原生取消和关闭开关需在新版包上复测。
-- 主机执行 29 个生产策略用例（17 个判定/落点/十秒门控、12 个装配）、三类权限 12 组真值组合；真实 Objective-C 派发、窗口、滚动结果不由主机测试证明。
+- 主机执行 26 个生产策略用例（14 个直播/判定、12 个装配）、三类权限 12 组真值组合；真实 Objective-C 派发、窗口、滚动结果不由主机测试证明。候选修复尚未重新构建或安装，需新包真机验收。

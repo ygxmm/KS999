@@ -217,31 +217,42 @@ class AutoScrollSettingsContracts(unittest.TestCase):
         self.assertNotIn('ks999_nextDestination(', HOOK)
         self.assertNotIn('scrollToNextItemWithAnimated:YES ignoreLiveFeed:YES autoPlay:YES', HOOK)
         live = body(HOOK, 'static long long ks999_nextLiveDestination(')
-        for marker in ('expectedItem', 'expectedFeed', '[owner dataSource] != data',
-                       '[data currentIndex] != current', '[data itemsCount] != count',
-                       'isValidityFeedWithIndex:', 'isValidityLiveFeedWithIndex:',
-                       'ks999_nextLivePlaybackDestination(', 'table.tracking', 'table.dragging',
-                       'table.decelerating', 'UIApplicationStateActive'):
+        for marker in ('expectedItem', 'expectedFeed', 'state.data', 'state.index', 'state.count',
+                       '[owner dataSource] != data', '[data currentIndex] != state.index',
+                       '[data itemsCount] != state.count',
+                       'ks999_nextLivePreviewDisposition(state, NULL)',
+                       '[(id<KS999NextLiveItemAccess>)expectedItem isModeTypePreview]'):
             self.assertIn(marker, live)
+        self.assertIn('state.liveID', HOOK)
         self.assertIn('scrollToIndex:animated:reason:', body(HOOK, 'static void ks999_installNextLiveIfAvailable('))
+        self.assertIn('ks999_nextLiveTimerDisposition(', POLICY)
 
     def test_live_preview_has_ten_second_foreground_timer_and_cancels_on_exit(self):
         start = body(HOOK, 'static void ks999_nextStartLivePreviewTimer(')
         stop = body(HOOK, 'static void ks999_nextStopLivePreviewTimer(')
-        current = body(HOOK, 'static BOOL ks999_nextLivePreviewCurrent(')
+        current = body(HOOK, 'static NSInteger ks999_nextLivePreviewDisposition(')
+        for marker in ('state.liveID', 'table.tracking', 'table.dragging', 'table.decelerating',
+                       'currentItem] != item', 'return 0', 'return 1',
+                       'ks999_nextLiveStreamID(state.feed)',
+                       'isModeTypePreview', 'isDetailLive'):
+            self.assertIn(marker, current)
         for marker in ('KS999NextLivePreviewSkipDelaySeconds', 'dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER',
                         'dispatch_source_set_timer', 'NSEC_PER_SEC', 'ks999_nextLiveSkipTick',
                         'UIApplication.sharedApplication.applicationState', 'UIApplicationStateActive',
-                        'table.tracking', 'table.dragging', 'table.decelerating',
-                        'ks999_nextLiveDestination(heldOwner, heldItem, heldFeed)',
+                        'ks999_nextLivePreviewDisposition(current, &table)', 'pendingTicks',
+                        'ks999_nextLiveDestination(current, heldItem, heldFeed)',
                         '[heldOwner scrollToIndex:destination animated:YES reason:nil]',
                         'ks999_nextStopLivePreviewTimer'):
             self.assertIn(marker, start)
         for marker in ('grootControllerContext', 'feedLiveViewController', 'liveFeed',
+                       'ks999_nextLiveStreamID(state.feed)',
                        'isModeTypePreview', 'isDetailLive', 'isSmallScreenBrowsing',
-                       'isContainerViewShowing', 'itemDelegate', 'currentItem', 'showingItem',
-                       'viewIfLoaded', 'table.window'):
+                       'itemDelegate', 'currentItem'):
             self.assertIn(marker, current)
+        self.assertNotIn('showingItem', current)
+        self.assertNotIn('[owner currentItem] != liveItem', start)
+        self.assertIn('ks999_nextLiveTimerDisposition', POLICY)
+        self.assertIn('pendingTicks', start)
         self.assertIn('dispatch_source_cancel(timer)', stop)
         live = HOOK[HOOK.index('%hook KS999KwaiNextLiveItem'):HOOK.index('static void ks999_installNextLiveIfAvailable(')]
         for selector in ('didAppearViewItem:', 'didDisappearViewItem:', 'containerItemDidStartPlay:', 'prepareForReuse', 'isModeTypePreview'):
@@ -442,8 +453,8 @@ class ProductionPolicyBehavior(unittest.TestCase):
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             result = subprocess.run([executable], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(len(re.findall(r"^PASS ", result.stdout, re.MULTILINE)), 24)
-            self.assertIn("24 production-policy cases passed (12 live/decision + 12 assembly)", result.stdout)
+            self.assertEqual(len(re.findall(r"^PASS ", result.stdout, re.MULTILINE)), 26)
+            self.assertIn("26 production-policy cases passed (14 live/decision + 12 assembly)", result.stdout)
 
     def test_native_failure_cleanup_has_real_production_policy_coverage(self):
         # The host test above calls the SAME begin/end/decision helpers as the

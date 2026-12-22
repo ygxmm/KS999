@@ -81,33 +81,35 @@ static void same_feed_cancel_then_rebind(void) {
     assert(ks999_nextCanOffer(true,true,cancelled,true,false,false,true));
 }
 
-typedef struct {const char *items;unsigned reads;} List;
-static KS999NextKind readRow(void *p,long long i) {
-    List *list=p;
-    assert(i>=0 && list->items[i]);
-    ++list->reads;
-    return list->items[i]=='L'?KS999NextLive:list->items[i]=='V'?KS999NextWork:KS999NextUnknown;
-}
 static void each_live_preview_gets_its_own_ten_seconds(void) {
-    List list={"VLLV",0};
-    assert(ks999_nextLivePlaybackDestination(0,4,readRow,&list)==1);
-    assert(list.reads==1);
-    assert(ks999_nextLivePlaybackDestination(1,4,readRow,&list)==2);
-    assert(list.reads==2);
-    assert(ks999_nextLivePlaybackDestination(2,4,readRow,&list)==3);
-    assert(list.reads==3);
-    assert(ks999_nextLivePlaybackDestination(3,4,readRow,&list)==-1);
-    assert(ks999_nextLivePlaybackDestination(-1,4,readRow,&list)==-1);
-    assert(ks999_nextLivePlaybackDestination(LLONG_MAX,LLONG_MAX,readRow,&list)==-1);
-    List unknown={"V?V",0};
-    assert(ks999_nextLivePlaybackDestination(0,3,readRow,&unknown)==-1);
-    assert(unknown.reads==1);
+    assert(ks999_nextLivePlaybackDestination(0,4)==1);
+    assert(ks999_nextLivePlaybackDestination(1,4)==2);
+    assert(ks999_nextLivePlaybackDestination(2,4)==3);
+    assert(ks999_nextLivePlaybackDestination(3,4)==-1);
+    assert(ks999_nextLivePlaybackDestination(-1,4)==-1);
+    assert(ks999_nextLivePlaybackDestination(LLONG_MAX,LLONG_MAX)==-1);
 }
 
 /* These execute the production assembly decisions/reservations. Native Item
  * construction, ARC adoption, ObjC throws and UIKit are NOT executed on host.
  * Their adapter/try-finally wiring is checked separately by the Python suite.
  */
+static void live_timer_waits_until_same_row_settles(void) {
+    assert(ks999_nextLiveTimerDisposition(true,true,true,true,false,false,true,true,false,false)==KS999NextLiveWait);
+    assert(ks999_nextLiveTimerDisposition(true,true,true,true,false,false,true,true,false,true)==KS999NextLiveWait);
+    assert(ks999_nextLiveTimerDisposition(true,true,true,true,false,false,true,false,true,true)==KS999NextLiveWait);
+    assert(ks999_nextLiveTimerDisposition(true,true,true,true,false,false,true,true,true,false)==KS999NextLiveWait);
+    assert(ks999_nextLiveTimerDisposition(true,true,true,true,false,false,true,true,true,true)==KS999NextLiveCount);
+}
+static void live_timer_cancels_when_preview_ownership_is_lost(void) {
+    assert(ks999_nextLiveTimerDisposition(false,true,true,true,false,false,true,true,true,true)==KS999NextLiveStop);
+    assert(ks999_nextLiveTimerDisposition(true,false,true,true,false,false,true,true,true,true)==KS999NextLiveStop);
+    assert(ks999_nextLiveTimerDisposition(true,true,false,true,false,false,true,true,true,true)==KS999NextLiveStop);
+    assert(ks999_nextLiveTimerDisposition(true,true,true,false,false,false,true,true,true,true)==KS999NextLiveStop);
+    assert(ks999_nextLiveTimerDisposition(true,true,true,true,true,false,true,true,true,true)==KS999NextLiveStop);
+    assert(ks999_nextLiveTimerDisposition(true,true,true,true,false,true,true,true,true,true)==KS999NextLiveStop);
+    assert(ks999_nextLiveTimerDisposition(true,true,true,true,false,false,false,true,true,true)==KS999NextLiveStop);
+}
 static void live_preview_timer_counts_only_active_ticks(void) {
     unsigned remaining = KS999NextLivePreviewSkipDelaySeconds;
     for (unsigned tick = 0; tick < KS999NextLivePreviewSkipDelaySeconds; ++tick)
@@ -306,6 +308,8 @@ int main(void) {
     RUN(cancel_is_not_a_tip_reset);
     RUN(same_feed_cancel_then_rebind);
     RUN(each_live_preview_gets_its_own_ten_seconds);
+    RUN(live_timer_waits_until_same_row_settles);
+    RUN(live_timer_cancels_when_preview_ownership_is_lost);
     RUN(live_preview_timer_counts_only_active_ticks);
     RUN(live_preview_timer_requires_same_visible_preview);
     RUN(missing_target_requests_one_native_descriptor);
@@ -320,6 +324,6 @@ int main(void) {
     RUN(reservation_cleanup_is_safe_after_native_failure);
     RUN(reservation_cleanup_is_safe_after_preparation_failure);
     RUN(replacement_owner_respects_same_context_service_and_pending);
-    puts("24 production-policy cases passed (12 live/decision + 12 assembly); ObjC/runtime lifecycle not executed");
+    puts("26 production-policy cases passed (14 live/decision + 12 assembly); ObjC/runtime lifecycle not executed");
     return 0;
 }
