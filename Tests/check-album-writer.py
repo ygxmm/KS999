@@ -21,6 +21,8 @@ checks = {
     "HTTPS and redirect restrictions": all(s in source for s in ('isSafeHTTPSURL(url)', 'willPerformHTTPRedirection:', 'isSafeHTTPSURL(request.URL) ? request : nil', '!url.user.length && !url.password.length')),
     "cancel before commit, cleanup after transaction": 'if (job.cancelled)' in source and 'if (!self.saving && !self.task)' in source and source.index('performChanges:') < source.index('removeItemAtURL:fileURL'),
     "video has complete file container": '"ftyp"' in source and 'hasProtectedContent' in source and 'CGImageSourceGetStatus(src) == kCGImageStatusComplete' in source,
+    "video lets PhotoKit infer its UTI": "*outType = video ? nil : uti;" in source,
+    "PhotoKit save errors are classified": "PHPhotosErrorDomain" in source and "case 3302" in source and "case 3305" in source and "case 3311" in source,
     "HTTP response validation": "httpResponse.statusCode == 200" in source and "isSafeHTTPSURL(httpResponse.URL)" in source,
     "ImageIO validates raw image bytes": "CGImageSourceCreateWithURL" in source and "UIImage" not in source,
     "AVFoundation validates video track": "tracksWithMediaType:AVMediaTypeVideo" in source,

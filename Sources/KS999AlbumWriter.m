@@ -60,7 +60,9 @@ static NSURL *claimFile(NSURL *temp, NSURL *directory, BOOL video, NSString **ou
             return nil;
         }
     }
-    *outType = uti;
+    // PhotoKit 在 iOS 16 对部分 HEVC/HDR MP4 会拒绝手工固定 public.mpeg-4（3302）。
+    // 视频仍用已识别的 UTI 决定扩展名，但交给 PhotoKit 从资源和文件本身推断类型。
+    *outType = video ? nil : uti;
     return file;
 }
 
@@ -185,6 +187,21 @@ static NSURL *claimFile(NSURL *temp, NSURL *directory, BOOL video, NSString **ou
     [self.task resume];
 }
 
+static NSString *photoSaveFailure(NSError *error) {
+    if ([error.domain isEqualToString:PHPhotosErrorDomain]) {
+        switch (error.code) {
+            case 3302: return @"相册拒绝了这个资源，已跳过";
+            case 3303: return @"视频文件在写入相册前已丢失";
+            case 3305: return @"相册空间不足";
+            case 3310: return @"系统限制了相册写入";
+            case 3311: return @"相册添加权限已被拒绝";
+            default: break;
+        }
+    }
+    return @"相册写入失败，请检查格式、权限和剩余空间";
+}
+
+
 - (void)save:(NSURL *)fileURL uti:(NSString *)uti isVideo:(BOOL)isVideo {
     self.saving = YES;
     PHAssetResourceType resourceType = isVideo ? PHAssetResourceTypeVideo : PHAssetResourceTypePhoto;
@@ -194,12 +211,12 @@ static NSURL *claimFile(NSURL *temp, NSURL *directory, BOOL video, NSString **ou
     [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
         PHAssetCreationRequest *asset = [PHAssetCreationRequest creationRequestForAsset];
         [asset addResourceWithType:resourceType fileURL:fileURL options:options];
-    } completionHandler:^(BOOL success, __unused NSError *error) {
+    } completionHandler:^(BOOL success, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             self.saving = NO;
             [NSFileManager.defaultManager removeItemAtURL:fileURL error:NULL];
             if (success) self.saved += 1;
-            else self.lastFailure = @"相册写入失败，请检查格式、权限和剩余空间";
+            else self.lastFailure = photoSaveFailure(error);
             [self advance];
             [self next];
         });
