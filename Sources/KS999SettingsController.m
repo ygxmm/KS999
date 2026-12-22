@@ -147,6 +147,9 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
 @property (nonatomic, strong) KSSettingItemCell *commercialPromotionCell;
 @property (nonatomic, strong) KSSettingItem *commercialPromotionItem;
 @property (nonatomic) CGFloat commercialPromotionHeight;
+@property (nonatomic, strong) KSSettingItemCell *shareSaveCell;
+@property (nonatomic, strong) KSSettingItem *shareSaveItem;
+@property (nonatomic) CGFloat shareSaveHeight;
 @property (nonatomic, strong) KSSettingItemCell *startupMuteCell;
 @property (nonatomic, strong) KSSettingItem *startupMuteItem;
 @property (nonatomic, strong) KSSettingItemCell *autoScrollNextCell;
@@ -289,6 +292,22 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         autoScrollNextGroup.axis = UILayoutConstraintAxisVertical;
         [group addArrangedSubview:autoScrollNextSpacing];
         [group addArrangedSubview:autoScrollNextGroup];
+    }
+    // Share-save is an independent native card; enabling it never starts a download.
+    if (self.shareSaveCell && isfinite(self.shareSaveHeight) && self.shareSaveHeight > 0) {
+        UIView *shareSaveSpacing = [UIView new];
+        [shareSaveSpacing.heightAnchor constraintEqualToConstant:16].active = YES;
+        UILabel *shareSaveTitle = ks999_makeSettingsGroupTitle(@"作品下载");
+        UIStackView *shareSaveHeading = [[UIStackView alloc] initWithArrangedSubviews:@[shareSaveTitle]];
+        shareSaveHeading.layoutMarginsRelativeArrangement = YES;
+        shareSaveHeading.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(8, 16, 8, 16);
+        self.shareSaveCell.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.shareSaveCell.heightAnchor constraintEqualToConstant:self.shareSaveHeight].active = YES;
+        UIStackView *shareSaveGroup = [[UIStackView alloc]
+            initWithArrangedSubviews:@[shareSaveHeading, self.shareSaveCell]];
+        shareSaveGroup.axis = UILayoutConstraintAxisVertical;
+        [group addArrangedSubview:shareSaveSpacing];
+        [group addArrangedSubview:shareSaveGroup];
     }
     // Independent navigation card: no switch and no change to existing tails.
     if (self.homeChannelRow) {
@@ -546,6 +565,7 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         cell != self.featuredAdFilterCell && cell != self.commentInputHiddenCell &&
         cell != self.hotEntryHiddenCell && cell != self.adFloatCell &&
         cell != self.commercialPromotionCell &&
+        cell != self.shareSaveCell &&
         cell != self.startupMuteCell && cell != self.autoScrollNextCell) return;
     KSSettingItem *item = cell.baseSettingItem;
     if (!ks999_validNativeSwitchCell(cell, item) || sender != cell.rightSwitch ||
@@ -581,6 +601,11 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         item.currentValue = @(sender.isOn);
         ks999_setCommercialPromotionHiddenEnabled(sender.isOn);
         ks999_refreshCommercialPromotions();
+    } else if (cell == self.shareSaveCell && sender == self.shareSaveCell.rightSwitch &&
+               item == self.shareSaveItem &&
+               [item.settingKey isEqualToString:KS999ShareSaveEnabledKey]) {
+        item.currentValue = @(sender.isOn);
+        ks999_setShareSaveEnabled(sender.isOn);
     } else if (cell == self.startupMuteCell && sender == self.startupMuteCell.rightSwitch &&
                item == self.startupMuteItem &&
                [item.settingKey isEqualToString:KS999StartupMuteEnabledKey]) {
@@ -815,6 +840,38 @@ static BOOL ks999_addOptionalAutoScrollNextSettings(KS999SettingsController *pag
     }
 }
 
+static BOOL ks999_addOptionalShareSaveSettings(KS999SettingsController *page) {
+    // Failure omits only this independent download card; legacy settings stay intact.
+    if (!NSThread.isMainThread || !page) return NO;
+    @try {
+        Class itemClass = NSClassFromString(@"KSSettingItem");
+        KSSettingItem *item = ks999_makeNativeSetting(@"长按分享下载原画", KS999ShareSaveEnabledKey, YES);
+        if (![item isKindOfClass:itemClass] ||
+            ![item.settingKey isEqualToString:KS999ShareSaveEnabledKey]) return NO;
+        item.image = ks999_systemIcon(@"square.and.arrow.down");
+        item.currentValue = @(ks999_isShareSaveEnabled());
+        item.firstInCard = YES;
+        item.lastInCard = YES;
+        item.cardShowsSeparator = NO;
+        KSSettingItemCell *cell = ks999_makeNativeSettingCell(item, nil);
+        if (!ks999_validNativeSwitchCell(cell, item)) return NO;
+        CGFloat height = [cell.class cellHeightWithItem:item];
+        if (!isfinite(height) || height <= 0) return NO;
+
+        cell.delegate = page;
+        cell.accessibilityIdentifier = @"com.ygxmm.ks999.share-save-row";
+        cell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.share-save-switch";
+        cell.rightSwitch.accessibilityLabel = item.title;
+        cell.rightSwitch.accessibilityHint = @"不依赖原下载按钮；长按分享显示原生保存滑选条，优先最高画质和同档最高码率；私密、付费或服务端明确拒绝的作品仍不保存。";
+        page.shareSaveItem = item;
+        page.shareSaveCell = cell;
+        page.shareSaveHeight = height;
+        return YES;
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+
 static BOOL ks999_addOptionalPublishTimeSettings(KS999SettingsController *page) {
     // ABI/factory failure only omits the navigation row, never the legacy five.
     if (!NSThread.isMainThread || !ks999_publishTimeNativeABI()) return NO;
@@ -911,6 +968,7 @@ void ks999_openSettings(UIResponder *source) {
     ks999_addOptionalCommercialPromotionSettings(page); // Independent from permissions and the ad-float toggle.
     ks999_addOptionalStartupMuteSettings(page); // Failure omits only the new startup-mute card.
     ks999_addOptionalAutoScrollNextSettings(page); // Failure omits only the new auto-next card.
+    ks999_addOptionalShareSaveSettings(page); // Failure omits only the new download card.
     ks999_addOptionalHomeChannelSettings(page); // Failure omits only the new navigation row.
     ks999_addOptionalFeaturedVideoLimitSettings(page); // Failure omits only the new limit card.
     BOOL hasPublishTimeSettings = ks999_addOptionalPublishTimeSettings(page);

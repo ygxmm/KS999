@@ -236,6 +236,26 @@ void ks999_setCommercialPromotionHiddenEnabled(BOOL enabled) {
     atomic_store(&ks999_commercialPromotionHiddenPreferenceCache, enabled);
 }
 
+NSString *const KS999ShareSaveEnabledKey = @"com.ygxmm.ks999.share_save_original";
+NSNotificationName const KS999ShareSaveDidChangeNotification = @"com.ygxmm.ks999.share_save_changed";
+
+BOOL ks999_isShareSaveEnabled(void) {
+    // Missing preference is false; reading settings never persists a default.
+    return [NSUserDefaults.standardUserDefaults boolForKey:KS999ShareSaveEnabledKey];
+}
+
+void ks999_setShareSaveEnabled(BOOL enabled) {
+    // Keep both the preference write and notification delivery on the main thread.
+    if (!NSThread.isMainThread) {
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            ks999_setShareSaveEnabled(enabled);
+        });
+        return;
+    }
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:KS999ShareSaveEnabledKey];
+    [NSNotificationCenter.defaultCenter postNotificationName:KS999ShareSaveDidChangeNotification object:nil];
+}
+
 NSString *const KS999AutoScrollNextEnabledKey = @"com.ygxmm.ks999.auto_scroll_next";
 static dispatch_once_t ks999_autoScrollNextPreferenceOnce;
 static atomic_bool ks999_autoScrollNextPreferenceCache;

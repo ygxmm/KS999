@@ -17,6 +17,7 @@
 #import "KS999PublishTime.h"
 #import "KS999AdFloat.h"
 #import "KS999CommercialPromotion.h"
+#import "KS999ShareSave.h"
 #import "KS999HomeChannelRuntime.h"
 #import "KS999HomeChannelSort.h"
 #import "KS999StartupMute.h"
@@ -174,6 +175,7 @@ static BOOL ks999_installHooks(void) {
     // or other feature installers on unsupported application versions.
     ks999_installPublishTimeHooks();
     ks999_installAdFloatHooks(); // Optional pendant capability, independent of existing modules.
+    ks999_installShareSaveHooks(); // 分享按钮长按；独立于列表准入和自动播放。
     ks999_installCommercialPromotionHooks(); // 独立可选，某个推广类缺失不阻塞别的功能。
     ks999_installHomeChannelHooks(); // Optional list projection; never gates legacy modules.
     ks999_installHomeChannelSortHooks(); // Independent edit-button preference.

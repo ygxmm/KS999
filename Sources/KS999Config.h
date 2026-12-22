@@ -48,6 +48,8 @@ FOUNDATION_EXPORT NSString *const KS999FeaturedAdFilterKey;
 FOUNDATION_EXPORT NSString *const KS999CommentInputHiddenKey;
 FOUNDATION_EXPORT NSString *const KS999HotEntryHiddenKey;
 FOUNDATION_EXPORT NSString *const KS999CommercialPromotionHiddenKey;
+FOUNDATION_EXPORT NSString *const KS999ShareSaveEnabledKey;
+FOUNDATION_EXPORT NSNotificationName const KS999ShareSaveDidChangeNotification;
 
 FOUNDATION_EXPORT BOOL ks999_isSplashAdRemovalEnabled(void);
 FOUNDATION_EXPORT void ks999_setSplashAdRemovalEnabled(BOOL enabled);
@@ -61,3 +63,5 @@ FOUNDATION_EXPORT BOOL ks999_isHotEntryHiddenEnabled(void);
 FOUNDATION_EXPORT void ks999_setHotEntryHiddenEnabled(BOOL enabled);
 FOUNDATION_EXPORT BOOL ks999_isCommercialPromotionHiddenEnabled(void);
 FOUNDATION_EXPORT void ks999_setCommercialPromotionHiddenEnabled(BOOL enabled);
+FOUNDATION_EXPORT BOOL ks999_isShareSaveEnabled(void);
+FOUNDATION_EXPORT void ks999_setShareSaveEnabled(BOOL enabled);
