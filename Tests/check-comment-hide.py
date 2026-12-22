@@ -51,6 +51,7 @@ class CommentHideContracts(unittest.TestCase):
             "KS999AdFloatHiddenKey": "com.ygxmm.ks999.hide_ad_float",
             "KS999StartupMuteEnabledKey": "com.ygxmm.ks999.startup_mute",
             "KS999AutoScrollNextEnabledKey": "com.ygxmm.ks999.auto_scroll_next",
+            "KS999CommercialPromotionHiddenKey": "com.ygxmm.ks999.hide_commercial_promotion",
         })
         for declaration in (
             "NSString *const KS999CommentInputHiddenKey;",

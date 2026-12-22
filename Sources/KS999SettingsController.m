@@ -6,6 +6,7 @@
 #import "KS999Config.h"
 #import "KS999BottomBar.h"
 #import "KS999HotEntry.h"
+#import "KS999CommercialPromotion.h"
 #import <objc/message.h>
 #import <math.h>
 #import <objc/runtime.h>
@@ -143,6 +144,9 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
 @property (nonatomic, weak) UIAlertAction *featuredVideoLimitSaveAction;
 @property (nonatomic, weak) UITextField *featuredVideoLimitTextField;
 @property (nonatomic, strong) KSSettingItemCell *adFloatCell;
+@property (nonatomic, strong) KSSettingItemCell *commercialPromotionCell;
+@property (nonatomic, strong) KSSettingItem *commercialPromotionItem;
+@property (nonatomic) CGFloat commercialPromotionHeight;
 @property (nonatomic, strong) KSSettingItemCell *startupMuteCell;
 @property (nonatomic, strong) KSSettingItem *startupMuteItem;
 @property (nonatomic, strong) KSSettingItemCell *autoScrollNextCell;
@@ -237,6 +241,22 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         adGroup.axis = UILayoutConstraintAxisVertical;
         [group addArrangedSubview:adSpacing];
         [group addArrangedSubview:adGroup];
+    }
+    // Promotion-bar hiding is a separate native card beside the ad-float setting.
+    if (self.commercialPromotionCell && isfinite(self.commercialPromotionHeight) && self.commercialPromotionHeight > 0) {
+        UIView *promotionSpacing = [UIView new];
+        [promotionSpacing.heightAnchor constraintEqualToConstant:16].active = YES;
+        UILabel *promotionTitle = ks999_makeSettingsGroupTitle(@"商业推广");
+        UIStackView *promotionHeading = [[UIStackView alloc] initWithArrangedSubviews:@[promotionTitle]];
+        promotionHeading.layoutMarginsRelativeArrangement = YES;
+        promotionHeading.directionalLayoutMargins = NSDirectionalEdgeInsetsMake(8, 16, 8, 16);
+        self.commercialPromotionCell.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.commercialPromotionCell.heightAnchor constraintEqualToConstant:self.commercialPromotionHeight].active = YES;
+        UIStackView *promotionGroup = [[UIStackView alloc]
+            initWithArrangedSubviews:@[promotionHeading, self.commercialPromotionCell]];
+        promotionGroup.axis = UILayoutConstraintAxisVertical;
+        [group addArrangedSubview:promotionSpacing];
+        [group addArrangedSubview:promotionGroup];
     }
     // Keep startup mute in its own native card; the legacy card and its styles stay unchanged.
     if (self.startupMuteCell && isfinite(self.startupMuteHeight) && self.startupMuteHeight > 0) {
@@ -525,6 +545,7 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
     if (cell != self.splashCell && cell != self.bottomBarCell &&
         cell != self.featuredAdFilterCell && cell != self.commentInputHiddenCell &&
         cell != self.hotEntryHiddenCell && cell != self.adFloatCell &&
+        cell != self.commercialPromotionCell &&
         cell != self.startupMuteCell && cell != self.autoScrollNextCell) return;
     KSSettingItem *item = cell.baseSettingItem;
     if (!ks999_validNativeSwitchCell(cell, item) || sender != cell.rightSwitch ||
@@ -554,6 +575,12 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
                [item.settingKey isEqualToString:KS999AdFloatHiddenKey]) {
         item.currentValue = @(sender.isOn);
         ks999_setAdFloatHiddenEnabled(sender.isOn);
+    } else if (cell == self.commercialPromotionCell && sender == self.commercialPromotionCell.rightSwitch &&
+               item == self.commercialPromotionItem &&
+               [item.settingKey isEqualToString:KS999CommercialPromotionHiddenKey]) {
+        item.currentValue = @(sender.isOn);
+        ks999_setCommercialPromotionHiddenEnabled(sender.isOn);
+        ks999_refreshCommercialPromotions();
     } else if (cell == self.startupMuteCell && sender == self.startupMuteCell.rightSwitch &&
                item == self.startupMuteItem &&
                [item.settingKey isEqualToString:KS999StartupMuteEnabledKey]) {
@@ -661,6 +688,38 @@ static BOOL ks999_addOptionalFeaturedVideoLimitSettings(KS999SettingsController 
             [cell.trailingAnchor constraintEqualToAnchor:row.trailingAnchor]
         ]];
         page.featuredVideoLimitRow = row;
+        return YES;
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+
+static BOOL ks999_addOptionalCommercialPromotionSettings(KS999SettingsController *page) {
+    // Failure omits only this independent card; it cannot block legacy settings.
+    if (!NSThread.isMainThread || !page) return NO;
+    @try {
+        Class itemClass = NSClassFromString(@"KSSettingItem");
+        KSSettingItem *item = ks999_makeNativeSetting(@"屏蔽视频推广条", KS999CommercialPromotionHiddenKey, YES);
+        if (![item isKindOfClass:itemClass] ||
+            ![item.settingKey isEqualToString:KS999CommercialPromotionHiddenKey]) return NO;
+        item.image = ks999_systemIcon(@"rectangle.slash");
+        item.currentValue = @(ks999_isCommercialPromotionHiddenEnabled());
+        item.firstInCard = YES;
+        item.lastInCard = YES;
+        item.cardShowsSeparator = NO;
+        KSSettingItemCell *cell = ks999_makeNativeSettingCell(item, nil);
+        if (!ks999_validNativeSwitchCell(cell, item)) return NO;
+        CGFloat height = [cell.class cellHeightWithItem:item];
+        if (!isfinite(height) || height <= 0) return NO;
+
+        cell.delegate = page;
+        cell.accessibilityIdentifier = @"com.ygxmm.ks999.commercial-promotion-row";
+        cell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.commercial-promotion-switch";
+        cell.rightSwitch.accessibilityLabel = item.title;
+        cell.rightSwitch.accessibilityHint = @"隐藏小说短剧、PLC 挂载、商品和广告操作条（可能同时隐藏解锁入口）；不改变播放或购买权限。";
+        page.commercialPromotionItem = item;
+        page.commercialPromotionCell = cell;
+        page.commercialPromotionHeight = height;
         return YES;
     } @catch (__unused NSException *exception) {
         return NO;
@@ -849,6 +908,7 @@ void ks999_openSettings(UIResponder *source) {
     hotEntryHiddenItem.firstInCard = NO;
     KS999SettingsController *page = [KS999SettingsController new];
     ks999_addOptionalAdFloatSettings(page); // A failed optional row cannot abort the old page.
+    ks999_addOptionalCommercialPromotionSettings(page); // Independent from permissions and the ad-float toggle.
     ks999_addOptionalStartupMuteSettings(page); // Failure omits only the new startup-mute card.
     ks999_addOptionalAutoScrollNextSettings(page); // Failure omits only the new auto-next card.
     ks999_addOptionalHomeChannelSettings(page); // Failure omits only the new navigation row.

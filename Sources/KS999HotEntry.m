@@ -41,8 +41,7 @@ static id ks999_hotEntryObject(id object, SEL selector) {
 }
 
 // Resolve the current owner every time; no root tab, navigation or page restriction.
-static id ks999_hotEntryCurrentGroup(id provider) {
-    if (!ks999_hotEntryIsProvider(provider)) return nil;
+static id ks999_slideCurrentGroup(id provider) {
     id group = ks999_hotEntryObject(provider, @selector(modelListener));
     if (!ks999_hotEntryIs(group, @"KSSlideGroup") ||
         !ks999_hotEntryCanCall(group, @selector(reloadData), @encode(void))) return nil;
@@ -51,6 +50,27 @@ static id ks999_hotEntryCurrentGroup(id provider) {
         [providers indexOfObjectIdenticalTo:provider] == NSNotFound ||
         ks999_hotEntryObject(provider, @selector(modelListener)) != group) return nil;
     return group;
+}
+
+static id ks999_hotEntryCurrentGroup(id provider) {
+    return ks999_hotEntryIsProvider(provider) ? ks999_slideCurrentGroup(provider) : nil;
+}
+
+void ks999_reloadSlideProviderGroups(NSHashTable *providers, BOOL (*matches)(id)) {
+    if (!NSThread.isMainThread || !matches) return;
+    NSHashTable *groups = [NSHashTable hashTableWithOptions:
+        NSPointerFunctionsStrongMemory | NSPointerFunctionsObjectPointerPersonality];
+    for (id provider in providers.allObjects) {
+        @try {
+            if (!matches(provider)) continue;
+            id group = ks999_slideCurrentGroup(provider);
+            if (!group || [groups containsObject:group]) continue;
+            [groups addObject:group];
+            ((void (*)(id, SEL))objc_msgSend)(group, @selector(reloadData));
+        } @catch (__unused NSException *exception) {
+            // 一个已复用或失效的分组不影响其他分组。
+        }
+    }
 }
 
 id ks999_filterHotEntryModel(id provider, id originalModel) {
@@ -87,18 +107,7 @@ void ks999_refreshHotEntryGroups(void) {
         // a later native getModel always reads the current preference independently.
         for (unsigned pass = 0; pass < 2 && ks999_hotEntryRefreshPending; pass++) {
             ks999_hotEntryRefreshPending = NO;
-            NSHashTable *groups = [NSHashTable hashTableWithOptions:
-                NSPointerFunctionsStrongMemory | NSPointerFunctionsObjectPointerPersonality];
-            for (id provider in ks999_hotEntryProviders.allObjects) {
-                @try {
-                    id group = ks999_hotEntryCurrentGroup(provider);
-                    if (!group || [groups containsObject:group]) continue;
-                    [groups addObject:group];
-                    ((void (*)(id, SEL))objc_msgSend)(group, @selector(reloadData));
-                } @catch (__unused NSException *exception) {
-                    // Incompatible/stale providers never block the other native owners.
-                }
-            }
+            ks999_reloadSlideProviderGroups(ks999_hotEntryProviders, ks999_hotEntryIsProvider);
         }
     } @finally {
         ks999_hotEntryRefreshing = NO;

@@ -212,6 +212,30 @@ void ks999_setAdFloatHiddenEnabled(BOOL enabled) {
     });
 }
 
+NSString *const KS999CommercialPromotionHiddenKey = @"com.ygxmm.ks999.hide_commercial_promotion";
+static dispatch_once_t ks999_commercialPromotionHiddenPreferenceOnce;
+static atomic_bool ks999_commercialPromotionHiddenPreferenceCache;
+
+static void ks999_loadCommercialPromotionHiddenPreference(void) {
+    dispatch_once(&ks999_commercialPromotionHiddenPreferenceOnce, ^{
+        // Missing preference is off. Reading the setting never writes a default.
+        BOOL enabled = [NSUserDefaults.standardUserDefaults boolForKey:KS999CommercialPromotionHiddenKey];
+        atomic_store(&ks999_commercialPromotionHiddenPreferenceCache, enabled);
+    });
+}
+
+BOOL ks999_isCommercialPromotionHiddenEnabled(void) {
+    ks999_loadCommercialPromotionHiddenPreference();
+    return atomic_load(&ks999_commercialPromotionHiddenPreferenceCache);
+}
+
+void ks999_setCommercialPromotionHiddenEnabled(BOOL enabled) {
+    ks999_loadCommercialPromotionHiddenPreference();
+    // Persist first; publish the matching snapshot only after the write.
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:KS999CommercialPromotionHiddenKey];
+    atomic_store(&ks999_commercialPromotionHiddenPreferenceCache, enabled);
+}
+
 NSString *const KS999AutoScrollNextEnabledKey = @"com.ygxmm.ks999.auto_scroll_next";
 static dispatch_once_t ks999_autoScrollNextPreferenceOnce;
 static atomic_bool ks999_autoScrollNextPreferenceCache;
