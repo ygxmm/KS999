@@ -44,6 +44,23 @@ static inline bool ks999_nextCanOffer(bool enabled, bool validID, bool cancelled
     return enabled && validID && !cancelled && playing && !background && !clean && sceneAllows;
 }
 
+static inline unsigned ks999_nextLiveSkipTick(unsigned remaining, bool previewCurrent,
+                                                   bool foreground) {
+    if (!previewCurrent) return 0;
+    if (!foreground || !remaining) return remaining;
+    return remaining - 1;
+}
+
+static inline bool ks999_nextLivePreviewShouldSkip(bool enabled, bool sameOwner,
+        bool sameItem, bool sameFeed, bool preview, bool detail, bool foreground,
+        bool stable, bool elapsed) {
+    return enabled && sameOwner && sameItem && sameFeed && preview && !detail &&
+           foreground && stable && elapsed;
+}
+
+/* 只累计同一前台、稳定预览的整秒回调；切离立即作废，后台不计时。 */
+enum { KS999NextLivePreviewSkipDelaySeconds = 10 };
+
 /* 没有旧 ID 的取消只能由一次可验证的换条解除。 */
 static inline bool ks999_nextClearCancel(bool hasCancel, bool validReset,
                                         bool hasOldID, bool sameID, bool replacedFeed) {

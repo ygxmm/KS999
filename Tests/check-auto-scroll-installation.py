@@ -68,12 +68,15 @@ class ProductionWiring(unittest.TestCase):
         self.assertEqual(compact(cached), compact("""
             static BOOL installed;
             if (!installed) installed = ks999_installAutoScrollNextHooks();
-            return installed;
+            else (void)ks999_installAutoScrollNextHooks();
+            return installed && ks999_autoScrollNextLiveHooksReady();
         """))
-        # One actual call site, plus the frozen external BOOL declaration.
-        self.assertEqual(len(re.findall(r"\bks999_installAutoScrollNextHooks\s*\(", clean(MAIN))), 2)
+        # One declaration and two retry-capable call sites.
+        self.assertEqual(len(re.findall(r"\bks999_installAutoScrollNextHooks\s*\(", clean(MAIN))), 3)
         native = compact(body(HOOK, "BOOL ks999_installAutoScrollNextHooks(void)"))
-        self.assertTrue(native.startswith("staticBOOLinstalled;if(installed)returnYES;"))
+        self.assertTrue(native.startswith("staticBOOLinstalled;if(installed){"))
+        self.assertIn("ks999_installNextLiveIfAvailable();", native)
+        self.assertIn("returnYES;", native)
         self.assertEqual(native.count("%init("), 1)
         self.assertLess(native.index("returnNO;"), native.index("%init("))
         self.assertLess(native.index("%init("), native.index("installed=YES;"))

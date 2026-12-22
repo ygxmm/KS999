@@ -131,6 +131,28 @@ static void work_and_single_live(void) {
  * construction, ARC adoption, ObjC throws and UIKit are NOT executed on host.
  * Their adapter/try-finally wiring is checked separately by the Python suite.
  */
+static void live_preview_timer_counts_only_active_ticks(void) {
+    unsigned remaining = KS999NextLivePreviewSkipDelaySeconds;
+    for (unsigned tick = 0; tick < KS999NextLivePreviewSkipDelaySeconds; ++tick)
+        remaining = ks999_nextLiveSkipTick(remaining, true, true);
+    assert(remaining == 0);
+    assert(ks999_nextLiveSkipTick(10, true, false) == 10);
+    assert(ks999_nextLiveSkipTick(10, false, true) == 0);
+    assert(ks999_nextLiveSkipTick(0, true, true) == 0);
+}
+static void live_preview_timer_requires_same_visible_preview(void) {
+    assert(ks999_nextLivePreviewShouldSkip(true,true,true,true,true,false,true,true,true));
+    assert(!ks999_nextLivePreviewShouldSkip(false,true,true,true,true,false,true,true,true));
+    assert(!ks999_nextLivePreviewShouldSkip(true,false,true,true,true,false,true,true,true));
+    assert(!ks999_nextLivePreviewShouldSkip(true,true,false,true,true,false,true,true,true));
+    assert(!ks999_nextLivePreviewShouldSkip(true,true,true,false,true,false,true,true,true));
+    assert(!ks999_nextLivePreviewShouldSkip(true,true,true,true,false,false,true,true,true));
+    assert(!ks999_nextLivePreviewShouldSkip(true,true,true,true,true,true,true,true,true));
+    assert(!ks999_nextLivePreviewShouldSkip(true,true,true,true,true,false,false,true,true));
+    assert(!ks999_nextLivePreviewShouldSkip(true,true,true,true,true,false,true,false,true));
+    assert(!ks999_nextLivePreviewShouldSkip(true,true,true,true,true,false,true,true,false));
+}
+
 static void missing_target_requests_one_native_descriptor(void) {
     KS999AutoScrollNextAssemblyState state = {0};
     bool contextPending = false;
@@ -312,6 +334,8 @@ int main(void) {
     RUN(bounds_and_tail);
     RUN(unknown_cards_are_not_skipped);
     RUN(work_and_single_live);
+    RUN(live_preview_timer_counts_only_active_ticks);
+    RUN(live_preview_timer_requires_same_visible_preview);
     RUN(missing_target_requests_one_native_descriptor);
     RUN(input_target_is_reused_and_duplicates_are_filtered);
     RUN(adopted_target_blocks_regular_delay_lazy_descriptors);
@@ -324,6 +348,6 @@ int main(void) {
     RUN(reservation_cleanup_is_safe_after_native_failure);
     RUN(reservation_cleanup_is_safe_after_preparation_failure);
     RUN(replacement_owner_respects_same_context_service_and_pending);
-    puts("27 production-policy cases passed (15 decision/landing + 12 assembly); ObjC/runtime lifecycle not executed");
+    puts("29 production-policy cases passed (17 decision/landing + 12 assembly); ObjC/runtime lifecycle not executed");
     return 0;
 }

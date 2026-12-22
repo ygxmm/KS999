@@ -21,6 +21,7 @@
 #import "KS999StartupMute.h"
 
 BOOL ks999_installAutoScrollNextHooks(void);
+BOOL ks999_autoScrollNextLiveHooksReady(void);
 
 static dispatch_source_t ks999_imageLoads;
 
@@ -208,7 +209,8 @@ static BOOL ks999_installHooks(void) {
 static BOOL ks999_installAutoScrollNextIfNeeded(void) {
     static BOOL installed;
     if (!installed) installed = ks999_installAutoScrollNextHooks();
-    return installed;
+    else (void)ks999_installAutoScrollNextHooks();
+    return installed && ks999_autoScrollNextLiveHooksReady();
 }
 
 // One retry owner, with independent completion: auto-next must not gate legacy
