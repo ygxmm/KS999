@@ -242,7 +242,7 @@ class AutoScrollSettingsContracts(unittest.TestCase):
                         'ks999_nextLivePreviewDisposition(current, &table)', 'pendingTicks',
                         'ks999_nextLiveDestination(current, heldItem, heldFeed)',
                         '[heldOwner scrollToIndex:destination animated:YES reason:nil]',
-                        'ks999_nextStopLivePreviewTimer'):
+                        'ks999_nextStopLivePreviewTimer', 'ownsPending', '&ks999_nextLivePreviewPendingKey', '@finally'):
             self.assertIn(marker, start)
         for marker in ('grootControllerContext', 'feedLiveViewController', 'liveFeed',
                        'ks999_nextLiveStreamID(state.feed)',
@@ -251,10 +251,18 @@ class AutoScrollSettingsContracts(unittest.TestCase):
             self.assertIn(marker, current)
         self.assertNotIn('showingItem', current)
         self.assertNotIn('[owner currentItem] != liveItem', start)
+        schedule = body(HOOK, 'static void ks999_nextScheduleLivePreviewStart(')
+        for marker in ('ks999_nextLivePreviewShouldScheduleStart(', 'ks999_nextLivePreviewPendingKey',
+                       'dispatch_async(dispatch_get_main_queue()', '[currentOwner currentItem] == currentItem',
+                       'ks999_nextStartLivePreviewTimer(currentItem)'):
+            self.assertIn(marker, schedule)
+        live = HOOK[HOOK.index('%hook KS999KwaiNextLiveItem'):HOOK.index('static void ks999_installNextLiveIfAvailable(')]
+        mode_hook = live[live.index('- (BOOL)isModeTypePreview {'):]
+        self.assertIn('else ks999_nextScheduleLivePreviewStart((id)self);', mode_hook)
+        self.assertIn('ks999_nextLivePreviewPendingKey', stop)
         self.assertIn('ks999_nextLiveTimerDisposition', POLICY)
         self.assertIn('pendingTicks', start)
         self.assertIn('dispatch_source_cancel(timer)', stop)
-        live = HOOK[HOOK.index('%hook KS999KwaiNextLiveItem'):HOOK.index('static void ks999_installNextLiveIfAvailable(')]
         for selector in ('didAppearViewItem:', 'didDisappearViewItem:', 'containerItemDidStartPlay:', 'prepareForReuse', 'isModeTypePreview'):
             self.assertIn('- (', live)
             self.assertIn(selector, live)
@@ -453,8 +461,8 @@ class ProductionPolicyBehavior(unittest.TestCase):
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
             result = subprocess.run([executable], text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(len(re.findall(r"^PASS ", result.stdout, re.MULTILINE)), 26)
-            self.assertIn("26 production-policy cases passed (14 live/decision + 12 assembly)", result.stdout)
+            self.assertEqual(len(re.findall(r"^PASS ", result.stdout, re.MULTILINE)), 27)
+            self.assertIn("27 production-policy cases passed (15 live/decision + 12 assembly)", result.stdout)
 
     def test_native_failure_cleanup_has_real_production_policy_coverage(self):
         # The host test above calls the SAME begin/end/decision helpers as the

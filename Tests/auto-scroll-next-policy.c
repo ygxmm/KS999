@@ -110,6 +110,15 @@ static void live_timer_cancels_when_preview_ownership_is_lost(void) {
     assert(ks999_nextLiveTimerDisposition(true,true,true,true,false,true,true,true,true,true)==KS999NextLiveStop);
     assert(ks999_nextLiveTimerDisposition(true,true,true,true,false,false,false,true,true,true)==KS999NextLiveStop);
 }
+static void live_preview_getter_schedules_only_missing_current_timer(void) {
+    assert(ks999_nextLivePreviewShouldScheduleStart(true,true,true,true,false,false));
+    assert(!ks999_nextLivePreviewShouldScheduleStart(false,true,true,true,false,false));
+    assert(!ks999_nextLivePreviewShouldScheduleStart(true,false,true,true,false,false));
+    assert(!ks999_nextLivePreviewShouldScheduleStart(true,true,false,true,false,false));
+    assert(!ks999_nextLivePreviewShouldScheduleStart(true,true,true,false,false,false));
+    assert(!ks999_nextLivePreviewShouldScheduleStart(true,true,true,true,true,false));
+    assert(!ks999_nextLivePreviewShouldScheduleStart(true,true,true,true,false,true));
+}
 static void live_preview_timer_counts_only_active_ticks(void) {
     unsigned remaining = KS999NextLivePreviewSkipDelaySeconds;
     for (unsigned tick = 0; tick < KS999NextLivePreviewSkipDelaySeconds; ++tick)
@@ -310,6 +319,7 @@ int main(void) {
     RUN(each_live_preview_gets_its_own_ten_seconds);
     RUN(live_timer_waits_until_same_row_settles);
     RUN(live_timer_cancels_when_preview_ownership_is_lost);
+    RUN(live_preview_getter_schedules_only_missing_current_timer);
     RUN(live_preview_timer_counts_only_active_ticks);
     RUN(live_preview_timer_requires_same_visible_preview);
     RUN(missing_target_requests_one_native_descriptor);
@@ -324,6 +334,6 @@ int main(void) {
     RUN(reservation_cleanup_is_safe_after_native_failure);
     RUN(reservation_cleanup_is_safe_after_preparation_failure);
     RUN(replacement_owner_respects_same_context_service_and_pending);
-    puts("26 production-policy cases passed (14 live/decision + 12 assembly); ObjC/runtime lifecycle not executed");
+    puts("27 production-policy cases passed (15 live/decision + 12 assembly); ObjC/runtime lifecycle not executed");
     return 0;
 }

@@ -332,6 +332,7 @@ static BOOL ks999_nextOffer(id<KS999NextManagerAccess> owner, const void *reques
 @end
 
 static char ks999_nextLivePreviewStateKey;
+static char ks999_nextLivePreviewPendingKey;
 
 static NSString *ks999_nextLiveStreamID(id feed) {
     id value = nil;
@@ -415,6 +416,8 @@ static long long ks999_nextLiveDestination(KS999NextLivePreviewState *state,
 
 static void ks999_nextStopLivePreviewTimer(id item) {
     if (!item) return;
+    objc_setAssociatedObject(item, &ks999_nextLivePreviewPendingKey,
+                             nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     KS999NextLivePreviewState *state = objc_getAssociatedObject(
         item, &ks999_nextLivePreviewStateKey);
     if (!state) return;
@@ -436,6 +439,11 @@ static void ks999_nextStopLivePreviewTimer(id item) {
 }
 
 static void ks999_nextStartLivePreviewTimer(id item) {
+    BOOL ownsPending = item && NSThread.isMainThread &&
+        objc_getAssociatedObject(item, &ks999_nextLivePreviewPendingKey) == nil;
+    if (ownsPending)
+        objc_setAssociatedObject(item, &ks999_nextLivePreviewPendingKey,
+                                 @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     @try {
         if (!NSThread.isMainThread || !ks999_isAutoScrollNextEnabled() ||
             !item || !ks999_nextLiveItemClass ||
@@ -514,7 +522,45 @@ static void ks999_nextStartLivePreviewTimer(id item) {
         dispatch_resume(timer);
     } @catch (__unused NSException *exception) {
         ks999_nextStopLivePreviewTimer(item);
+    } @finally {
+        if (ownsPending && item)
+            objc_setAssociatedObject(item, &ks999_nextLivePreviewPendingKey,
+                                     nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
+}
+
+static void ks999_nextScheduleLivePreviewStart(id item) {
+    if (!item || !NSThread.isMainThread || !ks999_nextLiveItemClass) return;
+    id<KS999NextLiveItemAccess> liveItem = item;
+    id owner = [liveItem grootControllerContext];
+    BOOL sameCurrentItem = owner && object_getClass(owner) == ks999_autoScrollNextControllerClass &&
+                           [owner currentItem] == item;
+    BOOL hasTimer = objc_getAssociatedObject(item, &ks999_nextLivePreviewStateKey) != nil;
+    BOOL pending = objc_getAssociatedObject(item, &ks999_nextLivePreviewPendingKey) != nil;
+    if (!ks999_nextLivePreviewShouldScheduleStart(
+            ks999_isAutoScrollNextEnabled(), YES, YES, sameCurrentItem, hasTimer, pending)) return;
+
+    objc_setAssociatedObject(item, &ks999_nextLivePreviewPendingKey,
+                             @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak id weakItem = item;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        id currentItem = weakItem;
+        @try {
+            if (currentItem && ks999_isAutoScrollNextEnabled() &&
+                !objc_getAssociatedObject(currentItem, &ks999_nextLivePreviewStateKey)) {
+                id<KS999NextLiveItemAccess> current = currentItem;
+                id currentOwner = [current grootControllerContext];
+                if (currentOwner && object_getClass(currentOwner) == ks999_autoScrollNextControllerClass &&
+                    [currentOwner currentItem] == currentItem)
+                    ks999_nextStartLivePreviewTimer(currentItem);
+            }
+        } @catch (__unused NSException *exception) {
+        } @finally {
+            if (currentItem)
+                objc_setAssociatedObject(currentItem, &ks999_nextLivePreviewPendingKey,
+                                         nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    });
 }
 
 %group KS999NextLiveEntry
@@ -538,6 +584,7 @@ static void ks999_nextStartLivePreviewTimer(id item) {
 - (BOOL)isModeTypePreview {
     BOOL native = %orig;
     if (!native) ks999_nextStopLivePreviewTimer((id)self);
+    else ks999_nextScheduleLivePreviewStart((id)self);
     return native;
 }
 %end

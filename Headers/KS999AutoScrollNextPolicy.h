@@ -75,6 +75,15 @@ static inline KS999NextLiveTimerDisposition ks999_nextLiveTimerDisposition(
     return KS999NextLiveCount;
 }
 
+/* The preview getter may become true after the one-shot play callback. Schedule
+ * one main-thread start only for the exact current live item with no timer. */
+static inline bool ks999_nextLivePreviewShouldScheduleStart(
+        bool enabled, bool mainThread, bool nativePreview, bool sameCurrentItem,
+        bool hasTimer, bool pending) {
+    return enabled && mainThread && nativePreview && sameCurrentItem &&
+           !hasTimer && !pending;
+}
+
 /* 没有旧 ID 的取消只能由一次可验证的换条解除。 */
 static inline bool ks999_nextClearCancel(bool hasCancel, bool validReset,
                                         bool hasOldID, bool sameID, bool replacedFeed) {

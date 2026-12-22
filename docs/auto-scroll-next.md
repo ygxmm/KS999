@@ -15,7 +15,7 @@ KS999 独立开关 `com.ygxmm.ks999.auto_scroll_next` 默认关闭。只保存�
 
 ## 直播预览十秒跳过
 
-如果自动滑动开关开启，`KSSLiveSlideViewItem` 当前是控制器的作品项、`KSTEmbedLiveViewController` 仍是预览且未进入详情/小窗，便启动每秒一次的前台计时。满 10 秒后通过同一个 `KSGRKwaiController -scrollToIndex:animated:reason:` 直接前进当前数据源一项；不调用 live-item/adapter 的 `autoPlay` 翻页，所以不会为了跳过而进入直播间。下一项若仍是直播，就让它从自己的十秒重新计时。
+如果自动滑动开关开启，`KSSLiveSlideViewItem` 当前是控制器的作品项、`KSTEmbedLiveViewController` 仍是预览且未进入详情/小窗，便启动每秒一次的前台计时。若复用条目的播放回调早于预览状态，原生 `isModeTypePreview` getter 确认当前项已进入预览后，会在主线程补启同一个 timer 入口；有 timer 或 pending 请求时不重复创建。满 10 秒后通过同一个 `KSGRKwaiController -scrollToIndex:animated:reason:` 直接前进当前数据源一项；不调用 live-item/adapter 的 `autoPlay` 翻页，所以不会为了跳过而进入直播间。下一项若仍是直播，就让它从自己的十秒重新计时。
 
 v65 真机只读证据显示：实载确为 v65；直播 Feed 运行时提供 `liveStreamId`，没有 `feedIdString`；直播预览的 `isContainerViewShowing` 可为 `false`，而 `showingItem` 在转场时也可暂时不等于当前直播项。v65 把这些条件作为硬门控，导致计时器没有进入有效累计状态；同时依赖后续行的 Feed getter 不适用于当前 `KSGRThanosHotFeedListDataSource` 返回状态。候选修复移除错误的容器/显示项/后续行门控，使用真实 `liveStreamId` 保持当前直播身份，只在当前索引稳定、前台且未拖动时累计，计满后前进一项。
 
