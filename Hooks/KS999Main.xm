@@ -149,12 +149,12 @@ static BOOL ks999_installBottomBarHooks(void) {
     %orig;
 }
 
-- (void)didSelectActionWithItem:(id)item {
+- (void)didSelectActionWithItem:(id)item nativeParams:(id)nativeParams {
     if (ks999_isSidebarItem(item)) {
         ks999_openSidebarSettings(item);
         return;
     }
-    %orig;
+    %orig(item, nativeParams);
 }
 
 %end
@@ -186,7 +186,7 @@ static BOOL ks999_installHooks(void) {
         Class controller = objc_lookUpClass("KSProfileSideBarViewController");
         if (content && controller && class_getInstanceMethod(content, @selector(setData:)) &&
             class_getInstanceMethod(controller, @selector(didClickItem:)) &&
-            class_getInstanceMethod(controller, @selector(didSelectActionWithItem:))) {
+            class_getInstanceMethod(controller, @selector(didSelectActionWithItem:nativeParams:))) {
             %init(KS999SidebarEntry, KSProfileSideBarContentView = content,
                                       KSProfileSideBarViewController = controller);
             installedSidebar = YES;

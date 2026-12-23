@@ -81,6 +81,6 @@ void ks999_openSidebarSettings(id item) {
     KS999SidebarNavigation *context = objc_getAssociatedObject(item, &ks999_sidebarNavigationKey);
     UINavigationController *navigation = context.navigation;
     objc_setAssociatedObject(item, &ks999_sidebarNavigationKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    // Native didSelectActionWithItem: runs after its own animated sidebar dismissal.
+    // Native didSelectActionWithItem:nativeParams: runs after its animated sidebar dismissal.
     ks999_openSettings(navigation.topViewController);
 }

@@ -42,7 +42,7 @@ class UIContracts(unittest.TestCase):
             'updateBarColorWithPageProgress:pageConfig:isChildConfig:',
             'updateBarAppearanceWithPageProgress:pageConfig:changeToDark:',
         )}
-        expected |= {('KSProfileSideBarContentView','setData:'),('KSProfileSideBarViewController','didClickItem:'),('KSProfileSideBarViewController','didSelectActionWithItem:')}
+        expected |= {('KSProfileSideBarContentView','setData:'),('KSProfileSideBarViewController','didClickItem:'),('KSProfileSideBarViewController','didSelectActionWithItem:nativeParams:')}
         expected.update({
             ('KS999KwaiVideoBackdrop', 'setHidden:'),
             ('KS999KwaiSpeedTip', 'setBackgroundColor:'),
@@ -392,6 +392,12 @@ class UIContracts(unittest.TestCase):
                           'ks999_installQuicksilverHooks'):
             self.assertLess(ctor.index(guard), ctor.index(installer + '();'))
         self.assertLess(ctor.index(guard), ctor.index('dispatch_async('))
+
+    def test_sidebar_uses_current_runtime_selector(self):
+        self.assertNotIn('didSelectActionWithItem:)', H)
+        self.assertIn('class_getInstanceMethod(controller, @selector(didSelectActionWithItem:nativeParams:))', H)
+        self.assertIn('- (void)didSelectActionWithItem:(id)item nativeParams:(id)nativeParams', H)
+        self.assertIn('%orig(item, nativeParams);', H)
 
     def test_display_name_keeps_package_and_preference_identity(self):
         title = '视频全屏+底栏透明'
