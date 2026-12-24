@@ -862,7 +862,7 @@ static BOOL ks999_addOptionalShareSaveSettings(KS999SettingsController *page) {
         cell.accessibilityIdentifier = @"com.ygxmm.ks999.share-save-row";
         cell.rightSwitch.accessibilityIdentifier = @"com.ygxmm.ks999.share-save-switch";
         cell.rightSwitch.accessibilityLabel = item.title;
-        cell.rightSwitch.accessibilityHint = @"不依赖原下载按钮；长按分享显示原生保存滑选条，优先最高画质和同档最高码率；私密、付费或服务端明确拒绝的作品仍不保存。";
+        cell.rightSwitch.accessibilityHint = @"长按分享，滑到毛玻璃菜单中的选项后松手。优先最高画质的可用文件；轻点侧边圆环取消。";
         page.shareSaveItem = item;
         page.shareSaveCell = cell;
         page.shareSaveHeight = height;

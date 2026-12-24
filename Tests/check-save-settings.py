@@ -71,7 +71,7 @@ class ShareSaveContracts(unittest.TestCase):
             'page.shareSaveItem = item;',
             'page.shareSaveCell = cell;',
             'page.shareSaveHeight = height;',
-            '@"不依赖原下载按钮；长按分享显示原生保存滑选条，优先最高画质和同档最高码率；私密、付费或服务端明确拒绝的作品仍不保存。"',
+            '@"长按分享，滑到毛玻璃菜单中的选项后松手。优先最高画质的可用文件；轻点侧边圆环取消。"',
         ):
             self.assertIn(contract, ADD)
         self.assertIn('ks999_addOptionalShareSaveSettings(page);', OPEN)

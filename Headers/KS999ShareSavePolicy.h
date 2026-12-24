@@ -25,13 +25,16 @@ static inline bool ks999_shouldRetryInvalidPhotoResource(bool cancelled, bool ph
     return !cancelled && photoError && code == 3302 && next < count;
 }
 
-// 按实际像素数比较，竖片和横片使用同一规则；相同清晰度优先码率，平局保留源顺序。
-typedef struct { double width, height, bitrate, quality, peak; } KS999Quality;
+// 按实际像素数比较，竖片和横片使用同一规则；码率相同再看帧率与编码效率，平局保留源顺序。
+typedef struct { double width, height, bitrate, quality, peak, frameRate, codec; } KS999Quality;
 static inline int ks999_compareQuality(KS999Quality a, KS999Quality b) {
     double areaA = a.width * a.height, areaB = b.width * b.height;
     if (areaA != areaB) return areaA > areaB ? -1 : 1;
     if (a.bitrate != b.bitrate) return a.bitrate > b.bitrate ? -1 : 1;
     if (a.peak != b.peak) return a.peak > b.peak ? -1 : 1;
+    // 同分辨率同码率时，60fps 优于 30fps；同等码率下 HEVC 优于 H.264。
+    if (a.frameRate != b.frameRate) return a.frameRate > b.frameRate ? -1 : 1;
+    if (a.codec != b.codec) return a.codec > b.codec ? -1 : 1;
     if (a.quality != b.quality) return a.quality > b.quality ? -1 : 1;
     return 0;
 }

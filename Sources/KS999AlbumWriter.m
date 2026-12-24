@@ -1,15 +1,26 @@
 #import "KS999AlbumWriter.h"
+#import "KS999MediaPlan.h"
+#import "KS999LivePair.h"
 #import "KS999ShareSavePolicy.h"
 #import <AVFoundation/AVFoundation.h>
 #import <ImageIO/ImageIO.h>
 #import <Photos/Photos.h>
+#import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
-#include <string.h>
+#import "KS999KVIF.h"
+#import <objc/runtime.h>
 
-// 一次性写入器：每次只保留一个原文件。状态只在主线程修改；下载回调在线程池验文件。
+// 14.11.30 / 10137 已核方法签名。只对单次解码创建实例，不链接宿主类、不改全局配置。
+@protocol KS999KVIFDecoding <NSObject>
+- (BOOL)canDecodeFromData:(NSData *)data;
+- (UIImage *)decodedImageWithData:(NSData *)data options:(NSDictionary *)options;
+@end
+
+// 状态在主线程串行推进。同一项的下载、实况配对和相册事务互斥，结束前不删除在用文件。
 @interface KS999AlbumWriter () <NSURLSessionTaskDelegate>
-@property(nonatomic, copy) NSArray<NSArray<NSURL *> *> *sources;
-@property(nonatomic, copy) NSIndexSet *videos;
+@property(nonatomic, copy) NSArray<KS999MediaItem *> *items;
+@property(nonatomic, strong) NSURL *coverURL;
+@property(nonatomic, strong) KS999LivePair *pairing;
 @property(nonatomic, copy) void (^progress)(NSUInteger, NSUInteger);
 @property(nonatomic, copy) void (^completion)(NSUInteger, NSUInteger, NSString *);
 @property(nonatomic, strong) NSURL *temporaryDirectoryURL;
@@ -27,16 +38,84 @@ static BOOL isSafeHTTPSURL(NSURL *url) {
            url.host.length && !url.user.length && !url.password.length;
 }
 
-// 删除 HTTP 包装但不修改媒体内容；字节类型优先于 CDN URL 后缀及 MIME 猜测。
-static NSString *imageType(NSURL *file) {
+// 不按后缀猜格式。原始图片沿用 ImageIO 路径；转换产生的 PNG 须能完整解出唯一帧且尺寸一致。
+static NSString *imageType(NSURL *file, uint32_t expectedWidth, uint32_t expectedHeight) {
     CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)file, NULL);
     if (!src) return nil;
     NSString *type = nil;
-    if (CGImageSourceGetCount(src) && CGImageSourceGetStatus(src) == kCGImageStatusComplete)
-        type = [(__bridge NSString *)CGImageSourceGetType(src) copy];
+    if (CGImageSourceGetStatus(src) == kCGImageStatusComplete) {
+        CFStringRef sourceType = CGImageSourceGetType(src);
+        NSString *identifier = sourceType ? [(__bridge NSString *)sourceType copy] : nil;
+        UTType *imageType = identifier.length ? [UTType typeWithIdentifier:identifier] : nil;
+        if (imageType && [imageType conformsToType:UTTypeImage]) {
+            size_t frameCount = CGImageSourceGetCount(src);
+            if (!expectedWidth && frameCount) type = identifier;
+            else if (!expectedWidth || (frameCount == 1 && [identifier isEqualToString:@"public.png"])) {
+                // 16.6 部分 HEIF 为 complete 但没有可解帧，不能仅凭声明类型写入相册。
+                NSDictionary *options = @{ (__bridge NSString *)kCGImageSourceShouldCacheImmediately: @YES };
+                CGImageRef frame = CGImageSourceCreateImageAtIndex(src, 0, (__bridge CFDictionaryRef)options);
+                if (frame) {
+                    if (!expectedWidth || (CGImageGetWidth(frame) == expectedWidth &&
+                                           CGImageGetHeight(frame) == expectedHeight)) type = identifier;
+                    CGImageRelease(frame);
+                }
+            }
+        }
+    }
     CFRelease(src);
     return type;
 }
+
+static BOOL kvifMethodMatches(Class cls, SEL selector, const char *expected) {
+    Method method = cls ? class_getInstanceMethod(cls, selector) : NULL;
+    const char *actual = method ? method_getTypeEncoding(method) : NULL;
+    return actual && !strcmp(actual, expected);
+}
+
+// NSURLSession 的串行回调仍持有下载临时文件。只在原图路径失败后进入；不阻塞主线程。
+static NSURL *decodeKVIFToPNG(NSURL *source, NSURL *directory, NSString **outType, NSString **failure) {
+    NSNumber *size = nil;
+    if (![source getResourceValue:&size forKey:NSURLFileSizeKey error:NULL] ||
+        size.unsignedLongLongValue < 16 || size.unsignedLongLongValue > KS999_KVIF_MAX_BYTES) return nil;
+    uint32_t width = 0, height = 0;
+    NSURL *candidate = nil;
+    BOOL accepted = NO;
+    @try {
+        @autoreleasepool {
+            NSData *data = [NSData dataWithContentsOfURL:source options:NSDataReadingMappedIfSafe error:NULL];
+            if (data.length != size.unsignedLongLongValue ||
+                !ks999_kvifStillSize(data.bytes, data.length, &width, &height)) return nil;
+            *failure = @"当前快手版本无法解码这张 KVIF 图片";
+            Class cls = NSClassFromString(@"SDWebImageHeifCoder");
+            if (!kvifMethodMatches(cls, @selector(canDecodeFromData:), "B24@0:8@16") ||
+                !kvifMethodMatches(cls, @selector(decodedImageWithData:options:), "@32@0:8@16@24")) return nil;
+            id<KS999KVIFDecoding> coder = [[cls alloc] init];
+            if (![coder canDecodeFromData:data]) return nil;
+            UIImage *image = [coder decodedImageWithData:data options:@{ @"decodeScaleFactor": @1.0 }];
+            // 只接受普通、方向正确、与容器像素一致的静图，不降级为首帧或缩略图。
+            if (![image isKindOfClass:UIImage.class] || [image respondsToSelector:NSSelectorFromString(@"animatedImageFrameCount")] ||
+                image.images.count || image.duration > 0 || image.imageOrientation != UIImageOrientationUp) return nil;
+            CGImageRef pixels = image.CGImage;
+            if (!pixels || CGImageGetWidth(pixels) != width || CGImageGetHeight(pixels) != height) return nil;
+            *failure = @"图片转为 PNG 失败，请检查剩余空间";
+            NSData *png = UIImagePNGRepresentation(image);
+            if (!png.length) return nil;
+            NSString *name = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:@"png"];
+            candidate = [directory URLByAppendingPathComponent:name isDirectory:NO];
+            if (![png writeToURL:candidate options:NSDataWritingAtomic error:NULL]) return nil;
+        }
+        // 先释放解码器、位图和编码数据，再读回新文件。下载原件由 URLSession 在回调结束后清理。
+        *failure = @"转换后的 PNG 校验失败";
+        NSString *verified = imageType(candidate, width, height);
+        if (!verified) return nil;
+        *outType = verified;
+        accepted = YES;
+        return candidate;
+    } @finally {
+        if (candidate && !accepted) [NSFileManager.defaultManager removeItemAtURL:candidate error:NULL];
+    }
+}
+
 static NSString *movieType(NSURL *file) {
     NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:file error:NULL];
     NSData *prefix = [handle readDataUpToLength:12 error:NULL];
@@ -46,9 +125,10 @@ static NSString *movieType(NSURL *file) {
     if (memcmp(p + 4, "ftyp", 4) != 0) return nil;
     return !memcmp(p + 8, "qt  ", 4) ? @"com.apple.quicktime-movie" : @"public.mpeg-4";
 }
-static NSURL *claimFile(NSURL *temp, NSURL *directory, BOOL video, NSString **outType) {
+static NSURL *claimFile(NSURL *temp, NSURL *directory, BOOL video, NSString **outType, NSString **failure) {
     if (!temp.isFileURL) return nil;
-    NSString *uti = video ? movieType(temp) : imageType(temp);
+    NSString *uti = video ? movieType(temp) : imageType(temp, 0, 0);
+    if (!video && !uti) return decodeKVIFToPNG(temp, directory, outType, failure);
     NSString *ext = uti.length ? [UTType typeWithIdentifier:uti].preferredFilenameExtension : nil;
     if (!ext.length) return nil;
     NSString *filename = [NSUUID.UUID.UUIDString stringByAppendingPathExtension:ext];
@@ -68,26 +148,25 @@ static NSURL *claimFile(NSURL *temp, NSURL *directory, BOOL video, NSString **ou
 }
 
 @implementation KS999AlbumWriter
-- (void)startWithSources:(NSArray<NSArray<NSURL *> *> *)sources videos:(NSIndexSet *)videos
-                 progress:(void (^)(NSUInteger, NSUInteger))progress
-               completion:(void (^)(NSUInteger, NSUInteger, NSString *))completion {
+- (void)startWithItems:(NSArray<KS999MediaItem *> *)items
+               progress:(void (^)(NSUInteger, NSUInteger))progress
+             completion:(void (^)(NSUInteger, NSUInteger, NSString *))completion {
     if (!NSThread.isMainThread) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            [self startWithSources:sources videos:videos progress:progress completion:completion];
+            [self startWithItems:items progress:progress completion:completion];
         });
         return;
     }
-    if (self.started) { completion(0, sources.count, @"已有保存任务"); return; }
+    if (self.started) { completion(0, items.count, @"已有保存任务"); return; }
     self.started = YES;
-    self.sources = [[NSArray alloc] initWithArray:sources copyItems:YES];
-    self.videos = videos;
+    self.items = items;
     self.progress = progress;
     self.completion = completion;
-    self.progress(0, sources.count);
+    self.progress(0, self.items.count);
     if (self.finished) return;
     NSString *usage = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSPhotoLibraryAddUsageDescription"];
-    if (!sources.count || ![usage isKindOfClass:NSString.class] || !usage.length) {
-        self.lastFailure = sources.count ? @"快手缺少相册添加权限说明" : @"没有可保存的资源";
+    if (!self.items.count || ![usage isKindOfClass:NSString.class] || !usage.length) {
+        self.lastFailure = self.items.count ? @"快手缺少相册添加权限说明" : @"没有可保存的资源";
         [self finish];
         return;
     }
@@ -128,14 +207,17 @@ static NSURL *claimFile(NSURL *temp, NSURL *directory, BOOL video, NSString **ou
     if (!self.started || self.finished || self.cancelled) return;
     self.cancelled = YES;
     [self.task cancel];
-    // 系统已接收的事务不能撤销，等待其回执后再删除该文件。
-    if (!self.saving && !self.task) [self finish];
+    [self.pairing cancel];
+    // 等待下载/配对结束或已提交事务回执，再回收任务目录。
+    [self finish];
 }
 
 - (void)advance {
+    if (self.coverURL) [NSFileManager.defaultManager removeItemAtURL:self.coverURL error:NULL];
+    self.coverURL = nil;
     self.item += 1;
     self.currentCandidateIndex = 0;
-    self.progress(self.item, self.sources.count);
+    self.progress(self.item, self.items.count);
 }
 
 - (void)recordCandidateFailureForURL:(__unused NSURL *)url reason:(NSString *)reason {
@@ -144,12 +226,15 @@ static NSURL *claimFile(NSURL *temp, NSURL *directory, BOOL video, NSString **ou
 }
 
 - (void)next {
-    if (self.finished || self.saving || self.task) return;
+    if (self.finished || self.saving || self.pairing || self.task) return;
     NSURL *url = nil;
-    while (!self.cancelled && self.item < self.sources.count) {
-        NSArray *candidates = self.sources[self.item];
-        if (self.currentCandidateIndex >= candidates.count) {
-            if (!candidates.count) self.lastFailure = @"部分作品没有可用资源";
+    KS999MediaItem *entry = nil;
+    while (!self.cancelled && self.item < self.items.count) {
+        entry = self.items[self.item];
+        NSArray *candidates = self.coverURL ? entry.motionURLs : entry.urls;
+        if (!entry.available || self.currentCandidateIndex >= candidates.count) {
+            if (!entry.available) self.lastFailure = entry.kind == KS999MediaLivePhoto ?
+                @"实况封面或动态片段缺失" : @"部分作品没有可用资源";
             [self advance];
             continue;
         }
@@ -158,9 +243,10 @@ static NSURL *claimFile(NSURL *temp, NSURL *directory, BOOL video, NSString **ou
         if (isSafeHTTPSURL(url)) break;
         url = nil;
     }
-    if (self.cancelled || self.item == self.sources.count || !url) { [self finish]; return; }
+    if (self.cancelled || self.item == self.items.count || !url) { [self finish]; return; }
     NSURL *dir = self.temporaryDirectoryURL;
-    BOOL isVideo = [self.videos containsIndex:self.item];
+    BOOL live = entry.kind == KS999MediaLivePhoto;
+    BOOL isVideo = entry.kind == KS999MediaVideo || (live && self.coverURL != nil);
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:url];
     request.HTTPShouldHandleCookies = NO;
     __weak typeof(self) weakSelf = self;
@@ -168,8 +254,9 @@ static NSURL *claimFile(NSURL *temp, NSURL *directory, BOOL video, NSString **ou
         NSHTTPURLResponse *httpResponse = [response isKindOfClass:NSHTTPURLResponse.class] ? (id)response : nil;
         NSURL *file = nil;
         NSString *type = nil;
+        NSString *conversionFailure = nil;
         if (!error && isSafeHTTPSURL(httpResponse.URL) && httpResponse.statusCode == 200) {
-            @try { file = claimFile(temp, dir, isVideo, &type); }
+            @try { file = claimFile(temp, dir, isVideo, &type, &conversionFailure); }
             @catch (__unused NSException *exception) { file = nil; }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -178,14 +265,41 @@ static NSURL *claimFile(NSURL *temp, NSURL *directory, BOOL video, NSString **ou
             job.task = nil;
             if (job.cancelled) { [job finish]; return; }
             if (!file) {
-                NSString *failure = error ? @"下载失败，请检查网络" : @"资源已过期或格式不受支持";
+                NSString *failure = error ? @"下载失败，请检查网络" : (conversionFailure ?: @"资源已过期或格式不受支持");
                 [job recordCandidateFailureForURL:url reason:failure];
                 return;
             }
-            [job save:file uti:type isVideo:isVideo];
+            if (!live) {
+                [job save:file uti:type pairedVideo:nil];
+            } else if (!isVideo) {
+                job.coverURL = file;
+                job.currentCandidateIndex = 0;
+                [job next];
+            } else {
+                [job pairClip:file];
+            }
         });
     }];
     [self.task resume];
+}
+
+- (void)pairClip:(NSURL *)clip {
+    KS999LivePair *pair = [KS999LivePair new];
+    self.pairing = pair;
+    __weak KS999LivePair *owner = pair;
+    [pair prepareCover:self.coverURL clip:clip directory:self.temporaryDirectoryURL
+           completion:^(NSURL *photo, NSURL *movie, NSString *failure) {
+        if (!owner || self.pairing != owner || self.finished) return;
+        self.pairing = nil;
+        [NSFileManager.defaultManager removeItemAtURL:clip error:NULL];
+        if (self.cancelled) { [self finish]; return; }
+        if (!photo || !movie || failure) {
+            self.lastFailure = failure ?: @"实况照片配对失败";
+            [self next];
+            return;
+        }
+        [self save:photo uti:nil pairedVideo:movie];
+    }];
 }
 
 static NSString *photoSaveFailure(NSError *error) {
@@ -199,11 +313,27 @@ static NSString *photoSaveFailure(NSError *error) {
             default: break;
         }
     }
-    return @"相册写入失败，请检查格式、权限和剩余空间";
+    if (!error) return @"相册写入失败，请检查格式、权限和剩余空间";
+    NSString *domainName = [error.domain isEqualToString:PHPhotosErrorDomain] ? @"PhotoKit" :
+        ([error.domain isEqualToString:NSCocoaErrorDomain] ? @"Foundation" :
+         ([error.domain isEqualToString:NSPOSIXErrorDomain] ? @"POSIX" : @"系统"));
+    return [NSString stringWithFormat:@"相册写入失败（%@ 错误码 %ld）", domainName, (long)error.code];
 }
 
 
-- (void)save:(NSURL *)fileURL uti:(NSString *)uti isVideo:(BOOL)isVideo {
+- (void)save:(NSURL *)fileURL uti:(NSString *)uti pairedVideo:(NSURL *)movie {
+    KS999MediaItem *entry = self.items[self.item];
+    BOOL live = entry.kind == KS999MediaLivePhoto;
+    BOOL isVideo = entry.kind == KS999MediaVideo;
+    if (live != (movie != nil) || (live && ![PHAssetCreationRequest supportsAssetResourceTypes:
+            @[@(PHAssetResourceTypePhoto), @(PHAssetResourceTypePairedVideo)]])) {
+        self.lastFailure = @"系统不支持这组实况资源";
+        [NSFileManager.defaultManager removeItemAtURL:fileURL error:NULL];
+        if (movie) [NSFileManager.defaultManager removeItemAtURL:movie error:NULL];
+        [self advance];
+        [self next];
+        return;
+    }
     self.saving = YES;
     PHAssetResourceType resourceType = isVideo ? PHAssetResourceTypeVideo : PHAssetResourceTypePhoto;
     PHAssetResourceCreationOptions *options = [PHAssetResourceCreationOptions new];
@@ -212,14 +342,16 @@ static NSString *photoSaveFailure(NSError *error) {
     [PHPhotoLibrary.sharedPhotoLibrary performChanges:^{
         PHAssetCreationRequest *asset = [PHAssetCreationRequest creationRequestForAsset];
         [asset addResourceWithType:resourceType fileURL:fileURL options:options];
+        if (movie) [asset addResourceWithType:PHAssetResourceTypePairedVideo fileURL:movie options:nil];
     } completionHandler:^(BOOL success, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             self.saving = NO;
             [NSFileManager.defaultManager removeItemAtURL:fileURL error:NULL];
+            if (movie) [NSFileManager.defaultManager removeItemAtURL:movie error:NULL];
             if (success) self.saved += 1;
             else {
                 self.lastFailure = photoSaveFailure(error);
-                NSUInteger candidateCount = self.item < self.sources.count ? self.sources[self.item].count : 0;
+                NSUInteger candidateCount = live ? entry.motionURLs.count : entry.urls.count;
                 BOOL photoError = error && [error.domain isEqualToString:PHPhotosErrorDomain];
                 if (ks999_shouldRetryInvalidPhotoResource(self.cancelled, photoError, error.code,
                                                           self.currentCandidateIndex, candidateCount)) {
@@ -235,20 +367,20 @@ static NSString *photoSaveFailure(NSError *error) {
 }
 
 - (void)finish {
-    if (self.finished || self.task || self.saving) return;
+    if (self.finished || self.task || self.pairing || self.saving) return;
     self.finished = YES;
     [self.session finishTasksAndInvalidate];
     self.session = nil;
     if (self.temporaryDirectoryURL)
         [NSFileManager.defaultManager removeItemAtURL:self.temporaryDirectoryURL error:NULL];
     NSString *summary = [NSString stringWithFormat:@"%@已保存 %lu/%lu 项到相册", self.cancelled ? @"已取消，" : @"",
-                         (unsigned long)self.saved, (unsigned long)self.sources.count];
-    if (!self.cancelled && self.saved < self.sources.count && self.lastFailure)
+                         (unsigned long)self.saved, (unsigned long)self.items.count];
+    if (!self.cancelled && self.saved < self.items.count && self.lastFailure)
         summary = [summary stringByAppendingFormat:@"\n%@", self.lastFailure];
     void (^completion)(NSUInteger, NSUInteger, NSString *) = self.completion;
     self.progress = nil;
     self.completion = nil;
-    completion(self.saved, self.sources.count, summary);
+    completion(self.saved, self.items.count, summary);
 }
 
 - (void)URLSession:(__unused NSURLSession *)session task:(__unused NSURLSessionTask *)task

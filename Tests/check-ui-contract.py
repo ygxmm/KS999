@@ -138,7 +138,7 @@ class UIContracts(unittest.TestCase):
     def test_native_card_not_self_drawn_button(self):
         self.assertIn('ks999_makeNativeSettingRow(item,',E)
         for forbidden in ('UIButton','UIAction','KSBaseSettingViewController','swiftcall','object_setIvar','writePointer','setValue:'):
-            self.assertNotIn(forbidden,S)
+            self.assertNotIn(forbidden,E + C)
         self.assertIn('table.tableHeaderView = state.header;',E)
 
     def test_exact_owner_and_unique_table(self):

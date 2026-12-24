@@ -2,10 +2,10 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+@class KS999MediaItem;
 @interface KS999AlbumWriter : NSObject
 
-- (void)startWithSources:(NSArray<NSArray<NSURL *> *> *)sources
-                  videos:(NSIndexSet *)videos
+- (void)startWithItems:(NSArray<KS999MediaItem *> *)items
                  progress:(void (^)(NSUInteger done, NSUInteger total))progress
               completion:(void (^)(NSUInteger saved, NSUInteger total, NSString *message))completion;
 
