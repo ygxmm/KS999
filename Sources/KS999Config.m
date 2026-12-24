@@ -188,35 +188,55 @@ BOOL ks999_setFeaturedVideoDays(NSUInteger days) {
 }
 
 NSString *const KS999LiveFilterModeKey = @"com.ygxmm.ks999.live_filter_mode";
+NSString *const KS999AIFilterModeKey = @"com.ygxmm.ks999.ai_filter_mode";
+static atomic_int ks999_aiModeCache;
 static atomic_int ks999_liveModeCache;
 
-static KS999LiveFilterMode ks999_readLiveFilterMode(NSUserDefaults *defaults) {
-    id value = [defaults objectForKey:KS999LiveFilterModeKey];
+static KS999FilterScope ks999_readScope(NSUserDefaults *defaults, NSString *key) {
+    id value = [defaults objectForKey:key];
     if (![value isKindOfClass:NSNumber.class] ||
-        CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) return KS999LiveFilterOff;
+        CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) return KS999FilterOff;
     double number = [value doubleValue];
-    if (number == KS999LiveFilterFeatured) return KS999LiveFilterFeatured;
-    if (number == KS999LiveFilterAll) return KS999LiveFilterAll;
-    return KS999LiveFilterOff;
+    if (number == KS999FilterFeatured) return KS999FilterFeatured;
+    if (number == KS999FilterAll) return KS999FilterAll;
+    return KS999FilterOff;
 }
 
-KS999LiveFilterMode ks999_liveFilterMode(void) {
+static BOOL ks999_saveScope(NSUserDefaults *defaults, NSString *key, atomic_int *cache, KS999FilterScope mode) {
+    [defaults setInteger:(NSInteger)mode forKey:key];
+    KS999FilterScope saved = ks999_readScope(defaults, key);
+    atomic_store(cache, saved);
+    return saved == mode;
+}
+
+KS999FilterScope ks999_liveFilterMode(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        atomic_store(&ks999_liveModeCache, ks999_readLiveFilterMode(NSUserDefaults.standardUserDefaults));
+        atomic_store(&ks999_liveModeCache, ks999_readScope(NSUserDefaults.standardUserDefaults, KS999LiveFilterModeKey));
     });
-    return (KS999LiveFilterMode)atomic_load(&ks999_liveModeCache);
+    return (KS999FilterScope)atomic_load(&ks999_liveModeCache);
 }
 
-BOOL ks999_setLiveFilterMode(KS999LiveFilterMode mode) {
-    if (!NSThread.isMainThread || (mode != KS999LiveFilterOff &&
-        mode != KS999LiveFilterFeatured && mode != KS999LiveFilterAll)) return NO;
+BOOL ks999_setLiveFilterMode(KS999FilterScope mode) {
+    if (!NSThread.isMainThread || (mode != KS999FilterOff &&
+        mode != KS999FilterFeatured && mode != KS999FilterAll)) return NO;
     if (ks999_liveFilterMode() == mode) return YES;
-    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults setInteger:(NSInteger)mode forKey:KS999LiveFilterModeKey];
-    KS999LiveFilterMode saved = ks999_readLiveFilterMode(defaults);
-    atomic_store(&ks999_liveModeCache, saved);
-    return saved == mode;
+    return ks999_saveScope(NSUserDefaults.standardUserDefaults, KS999LiveFilterModeKey, &ks999_liveModeCache, mode);
+}
+
+KS999FilterScope ks999_aiFilterMode(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        atomic_store(&ks999_aiModeCache, ks999_readScope(NSUserDefaults.standardUserDefaults, KS999AIFilterModeKey));
+    });
+    return (KS999FilterScope)atomic_load(&ks999_aiModeCache);
+}
+
+BOOL ks999_setAIFilterMode(KS999FilterScope mode) {
+    if (!NSThread.isMainThread || (mode != KS999FilterOff &&
+        mode != KS999FilterFeatured && mode != KS999FilterAll)) return NO;
+    if (ks999_aiFilterMode() == mode) return YES;
+    return ks999_saveScope(NSUserDefaults.standardUserDefaults, KS999AIFilterModeKey, &ks999_aiModeCache, mode);
 }
 
 NSString *const KS999AdFloatHiddenKey = @"com.ygxmm.ks999.hide_ad_float";

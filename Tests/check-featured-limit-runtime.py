@@ -62,7 +62,7 @@ class FeaturedLimitRuntimeContracts(unittest.TestCase):
         accept = body(HOOK, 'static BOOL ks999_feedAllowedAfterNative(')
         getter = body(HOOK, 'static id ks999_feedObject(')
         self.assertIn('rules.days = featured ? ks999_featuredVideoDays() : 0;', rules)
-        self.assertIn('(rules.filterAds || rules.days) ? objc_lookUpClass("KSFeed")', rules)
+        self.assertIn('(rules.filterAds || rules.days || rules.aiMessage) ? objc_lookUpClass("KSFeed")', rules)
         self.assertIn('(rules.filterLive || rules.days) ? objc_lookUpClass("KSLiveFeed")', rules)
         self.assertIn('rules.work && [feed isKindOfClass:rules.work]', accept)
         self.assertIn('!knownFeed || !rules.days || !ks999_featuredWorkExpired(feed, rules.days)', accept)

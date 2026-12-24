@@ -29,8 +29,11 @@ FOUNDATION_EXPORT BOOL ks999_setFeaturedVideoDays(NSUInteger days);
 
 // Two switch rows share one persisted scope. Missing or invalid values are off.
 FOUNDATION_EXPORT NSString *const KS999LiveFilterModeKey;
-FOUNDATION_EXPORT KS999LiveFilterMode ks999_liveFilterMode(void);
-FOUNDATION_EXPORT BOOL ks999_setLiveFilterMode(KS999LiveFilterMode mode);
+FOUNDATION_EXPORT KS999FilterScope ks999_liveFilterMode(void);
+FOUNDATION_EXPORT BOOL ks999_setLiveFilterMode(KS999FilterScope mode);
+FOUNDATION_EXPORT NSString *const KS999AIFilterModeKey;
+FOUNDATION_EXPORT KS999FilterScope ks999_aiFilterMode(void);
+FOUNDATION_EXPORT BOOL ks999_setAIFilterMode(KS999FilterScope mode);
 
 FOUNDATION_EXPORT NSString *const KS999AdFloatHiddenKey;
 FOUNDATION_EXPORT NSNotificationName const KS999AdFloatPreferencesDidChangeNotification;

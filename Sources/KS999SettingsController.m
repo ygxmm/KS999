@@ -13,6 +13,8 @@
 #include <string.h>
 
 NSString *const KS999DisplayName = @"视频全屏+底栏透明";
+static NSString *const KS999AIAllRow = @"com.ygxmm.ks999.ai-filter-all-row";
+static NSString *const KS999AIFeaturedRow = @"com.ygxmm.ks999.ai-filter-featured-row";
 static NSString *const KS999LiveAllRow = @"com.ygxmm.ks999.live-filter-all-row";
 static NSString *const KS999LiveFeaturedRow = @"com.ygxmm.ks999.live-filter-featured-row";
 
@@ -131,16 +133,23 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
 }
 @end
 
+@interface KS999ScopePair : NSObject
+@property (nonatomic, strong) KSSettingItemCell *allCell;
+@property (nonatomic, strong) KSSettingItemCell *featuredCell;
+@property (nonatomic, strong) KSSettingItem *allItem;
+@property (nonatomic, strong) KSSettingItem *featuredItem;
+@end
+@implementation KS999ScopePair
+@end
+
 // 设置页的背景覆盖导航区，开关沿用快手的原生控件。
 @interface KS999SettingsController : UIViewController
 @property (nonatomic, strong) UIScrollView *scrollView;
 @property (nonatomic, strong) KSSettingItemCell *splashCell;
 @property (nonatomic, strong) KSSettingItemCell *bottomBarCell;
 @property (nonatomic, strong) KSSettingItemCell *featuredAdFilterCell;
-@property (nonatomic, strong) KSSettingItemCell *liveAllCell;
-@property (nonatomic, strong) KSSettingItemCell *liveFeaturedCell;
-@property (nonatomic, strong) KSSettingItem *liveAllItem;
-@property (nonatomic, strong) KSSettingItem *liveFeaturedItem;
+@property (nonatomic, strong) KS999ScopePair *livePair;
+@property (nonatomic, strong) KS999ScopePair *aiPair;
 @property (nonatomic, strong) KSSettingItemCell *commentInputHiddenCell;
 @property (nonatomic, strong) KSSettingItemCell *hotEntryHiddenCell;
 @property (nonatomic, strong) KS999PublishTimeRow *publishTimeRow;
@@ -234,10 +243,16 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         self.publishTimeRow.translatesAutoresizingMaskIntoConstraints = NO;
         [rows addObject:self.publishTimeRow];
     }
-    if (self.liveAllCell && self.liveFeaturedCell) {
-        NSUInteger afterAds = [rows indexOfObjectIdenticalTo:self.featuredAdFilterCell] + 1;
-        [rows insertObject:self.liveAllCell atIndex:afterAds];
-        [rows insertObject:self.liveFeaturedCell atIndex:afterAds + 1];
+    NSUInteger anchor = [rows indexOfObjectIdenticalTo:self.featuredAdFilterCell];
+    if (anchor != NSNotFound) {
+        if (self.livePair) {
+            [rows insertObject:self.livePair.allCell atIndex:++anchor];
+            [rows insertObject:self.livePair.featuredCell atIndex:++anchor];
+        }
+        if (self.aiPair) {
+            [rows insertObject:self.aiPair.allCell atIndex:++anchor];
+            [rows insertObject:self.aiPair.featuredCell atIndex:++anchor];
+        }
     }
     UIStackView *group = [[UIStackView alloc] initWithArrangedSubviews:rows];
     group.axis = UILayoutConstraintAxisVertical;
@@ -568,21 +583,26 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
     self.navigationTaken = NO;
     self.managedNavigation = nil;
 }
-- (void)ks999_toggleLiveFilter:(KS999LiveFilterMode)option enabled:(BOOL)enabled {
-    if (!ks999_validNativeSwitchCell(self.liveAllCell, self.liveAllItem) ||
-        !ks999_validNativeSwitchCell(self.liveFeaturedCell, self.liveFeaturedItem) ||
-        ![self.liveAllItem.settingKey isEqualToString:KS999LiveAllRow] ||
-        ![self.liveFeaturedItem.settingKey isEqualToString:KS999LiveFeaturedRow] ||
-        self.liveAllCell.delegate != self || self.liveFeaturedCell.delegate != self) return;
-    KS999LiveFilterMode next = ks999_liveFilterAfterToggle(ks999_liveFilterMode(), option, enabled);
-    // Always render both rows from the saved scope, including after a rejected write.
-    if (!ks999_setLiveFilterMode(next)) next = ks999_liveFilterMode();
-    BOOL all = next == KS999LiveFilterAll;
-    BOOL featured = next == KS999LiveFilterFeatured;
-    self.liveAllItem.currentValue = @(all);
-    self.liveFeaturedItem.currentValue = @(featured);
-    [self.liveAllCell.rightSwitch setOn:all animated:NO];
-    [self.liveFeaturedCell.rightSwitch setOn:featured animated:NO];
+- (void)ks999_toggleScope:(KS999ScopePair *)pair cell:(KSSettingItemCell *)cell enabled:(BOOL)enabled {
+    if (!pair || (pair != self.aiPair && pair != self.livePair)) return;
+    BOOL ai = pair == self.aiPair;
+    if (cell != pair.allCell && cell != pair.featuredCell) return;
+    KS999FilterScope option = cell == pair.allCell ? KS999FilterAll : KS999FilterFeatured;
+    if (!ks999_validNativeSwitchCell(pair.allCell, pair.allItem) ||
+        !ks999_validNativeSwitchCell(pair.featuredCell, pair.featuredItem) ||
+        ![pair.allItem.settingKey isEqualToString:(ai ? KS999AIAllRow : KS999LiveAllRow)] ||
+        ![pair.featuredItem.settingKey isEqualToString:(ai ? KS999AIFeaturedRow : KS999LiveFeaturedRow)] ||
+        pair.allCell.delegate != self || pair.featuredCell.delegate != self) return;
+    KS999FilterScope current = ai ? ks999_aiFilterMode() : ks999_liveFilterMode();
+    KS999FilterScope next = ks999_filterAfterToggle(current, option, enabled);
+    BOOL saved = ai ? ks999_setAIFilterMode(next) : ks999_setLiveFilterMode(next);
+    if (!saved) next = ai ? ks999_aiFilterMode() : ks999_liveFilterMode();
+    BOOL all = next == KS999FilterAll;
+    BOOL featured = next == KS999FilterFeatured;
+    pair.allItem.currentValue = @(all);
+    pair.featuredItem.currentValue = @(featured);
+    [pair.allCell.rightSwitch setOn:all animated:NO];
+    [pair.featuredCell.rightSwitch setOn:featured animated:NO];
 }
 - (void)settingItemCell:(KSSettingItemCell *)cell didChangeSwitcher:(UISwitch *)sender {
     if (!NSThread.isMainThread || !cell ||
@@ -590,7 +610,8 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         ![sender isKindOfClass:UISwitch.class]) return;
     if (cell != self.splashCell && cell != self.bottomBarCell &&
         cell != self.featuredAdFilterCell && cell != self.commentInputHiddenCell &&
-        cell != self.liveAllCell && cell != self.liveFeaturedCell &&
+        cell != self.livePair.allCell && cell != self.livePair.featuredCell &&
+        cell != self.aiPair.allCell && cell != self.aiPair.featuredCell &&
         cell != self.hotEntryHiddenCell && cell != self.adFloatCell &&
         cell != self.commercialPromotionCell &&
         cell != self.shareSaveCell &&
@@ -609,9 +630,10 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
                [item.settingKey isEqualToString:KS999FeaturedAdFilterKey]) {
         item.currentValue = @(sender.isOn);
         ks999_setFeaturedAdFilterEnabled(sender.isOn);
-    } else if (cell == self.liveAllCell || cell == self.liveFeaturedCell) {
-        KS999LiveFilterMode option = cell == self.liveAllCell ? KS999LiveFilterAll : KS999LiveFilterFeatured;
-        [self ks999_toggleLiveFilter:option enabled:sender.isOn];
+    } else if (cell == self.livePair.allCell || cell == self.livePair.featuredCell) {
+        [self ks999_toggleScope:self.livePair cell:cell enabled:sender.isOn];
+    } else if (cell == self.aiPair.allCell || cell == self.aiPair.featuredCell) {
+        [self ks999_toggleScope:self.aiPair cell:cell enabled:sender.isOn];
     } else if (cell == self.commentInputHiddenCell && sender == self.commentInputHiddenCell.rightSwitch &&
                [item.settingKey isEqualToString:KS999CommentInputHiddenKey]) {
         item.currentValue = @(sender.isOn);
@@ -651,7 +673,7 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
 }
 @end
 
-static KSSettingItemCell *ks999_makeLiveRow(NSString *title, NSString *key, NSString *icon,
+static KSSettingItemCell *ks999_makeScopeRow(NSString *title, NSString *key, NSString *icon,
                                           NSString *hint, BOOL selected) {
     KSSettingItem *item = ks999_makeNativeSetting(title, key, YES);
     if (![item isKindOfClass:NSClassFromString(@"KSSettingItem")] || ![item.settingKey isEqualToString:key]) return nil;
@@ -673,24 +695,32 @@ static KSSettingItemCell *ks999_makeLiveRow(NSString *title, NSString *key, NSSt
     return cell;
 }
 
-static void ks999_addOptionalLiveFilterSettings(KS999SettingsController *page) {
-    if (!NSThread.isMainThread || !page || !ks999_nativeSettingRowABI()) return;
+static KS999ScopePair *ks999_makeScopePair(KS999SettingsController *page, BOOL ai) {
+    if (!NSThread.isMainThread || !page || !ks999_nativeSettingRowABI()) return nil;
     @try {
-        KS999LiveFilterMode mode = ks999_liveFilterMode();
-        KSSettingItemCell *all = ks999_makeLiveRow(@"过滤全部直播", KS999LiveAllRow, @"video.slash",
-            @"过滤各信息流中的直播卡片，自动关闭仅精选选项。", mode == KS999LiveFilterAll);
-        KSSettingItemCell *featured = ks999_makeLiveRow(@"只过滤精选直播", KS999LiveFeaturedRow, @"star.slash",
-            @"只过滤精选中的直播卡片，自动关闭全部过滤。", mode == KS999LiveFilterFeatured);
-        if (!all || !featured || all == featured || all.rightSwitch == featured.rightSwitch) return;
+        KS999FilterScope mode = ai ? ks999_aiFilterMode() : ks999_liveFilterMode();
+        KSSettingItemCell *all = ks999_makeScopeRow(
+            ai ? @"过滤全部 AI 视频" : @"过滤全部直播",
+            ai ? KS999AIAllRow : KS999LiveAllRow, ai ? @"sparkles" : @"video.slash",
+            ai ? @"在各信息流过滤带 AI 标记的视频，自动关闭仅精选过滤 AI 视频。"
+               : @"过滤各信息流中的直播卡片，自动关闭仅精选选项。", mode == KS999FilterAll);
+        KSSettingItemCell *featured = ks999_makeScopeRow(
+            ai ? @"只过滤精选 AI 视频" : @"只过滤精选直播",
+            ai ? KS999AIFeaturedRow : KS999LiveFeaturedRow, ai ? @"star" : @"star.slash",
+            ai ? @"只在精选过滤带 AI 标记的视频，自动关闭全部过滤 AI 视频。"
+               : @"只过滤精选中的直播卡片，自动关闭全部过滤。", mode == KS999FilterFeatured);
+        if (!all || !featured || all == featured || all.rightSwitch == featured.rightSwitch) return nil;
         all.delegate = page;
         featured.delegate = page;
-        if (all.delegate != page || featured.delegate != page) return;
-        page.liveAllItem = all.baseSettingItem;
-        page.liveFeaturedItem = featured.baseSettingItem;
-        page.liveAllCell = all;
-        page.liveFeaturedCell = featured;
+        if (all.delegate != page || featured.delegate != page) return nil;
+        KS999ScopePair *pair = [KS999ScopePair new];
+        pair.allItem = all.baseSettingItem;
+        pair.featuredItem = featured.baseSettingItem;
+        pair.allCell = all;
+        pair.featuredCell = featured;
+        return pair;
     } @catch (__unused NSException *exception) {
-        return;
+        return nil;
     }
 }
 
@@ -1038,7 +1068,8 @@ void ks999_openSettings(UIResponder *source) {
     hotEntryHiddenItem.currentValue = @(ks999_isHotEntryHiddenEnabled());
     hotEntryHiddenItem.firstInCard = NO;
     KS999SettingsController *page = [KS999SettingsController new];
-    ks999_addOptionalLiveFilterSettings(page);
+    page.livePair = ks999_makeScopePair(page, NO);
+    page.aiPair = ks999_makeScopePair(page, YES);
     ks999_addOptionalAdFloatSettings(page); // A failed optional row cannot abort the old page.
     ks999_addOptionalCommercialPromotionSettings(page); // Independent from permissions and the ad-float toggle.
     ks999_addOptionalStartupMuteSettings(page); // Failure omits only the new startup-mute card.

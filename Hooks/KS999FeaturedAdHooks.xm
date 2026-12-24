@@ -14,17 +14,20 @@ typedef struct {
     Class live;
     Class liveCard;
     Class work;
+    Class aiMessage;
 } KS999FeedRules;
 
 // Only featuredFilter: proves Featured scope. Snapshot once per batch, not per row.
 static KS999FeedRules ks999_feedRules(BOOL featured) {
     KS999FeedRules rules;
     rules.filterAds = ks999_isFeaturedAdFilterEnabled();
-    rules.filterLive = ks999_liveFilterApplies(ks999_liveFilterMode(), featured);
+    rules.filterLive = ks999_filterApplies(ks999_liveFilterMode(), featured);
     rules.days = featured ? ks999_featuredVideoDays() : 0;
     rules.live = (rules.filterLive || rules.days) ? objc_lookUpClass("KSLiveFeed") : Nil;
     rules.liveCard = rules.filterLive && rules.live ? objc_lookUpClass("KSHomeLiveCardFeed") : Nil;
-    rules.work = (rules.filterAds || rules.days) ? objc_lookUpClass("KSFeed") : Nil;
+    rules.aiMessage = ks999_filterApplies(ks999_aiFilterMode(), featured)
+        ? objc_lookUpClass("KSDisclaimergeMessage") : Nil;
+    rules.work = (rules.filterAds || rules.days || rules.aiMessage) ? objc_lookUpClass("KSFeed") : Nil;
     return rules;
 }
 
@@ -34,6 +37,30 @@ static id ks999_feedObject(id feed, SEL selector) {
     const char *encoding = method ? method_getTypeEncoding(method) : NULL;
     if (!encoding || strcmp(encoding, "@16@0:8") != 0) return nil;
     return ((id (*)(id, SEL))objc_msgSend)(feed, selector);
+}
+
+// Missing or changed accessors must not pass even a negative test.
+static BOOL ks999_feedFlagMatches(id receiver, SEL selector, BOOL expected) {
+    Method method = class_getInstanceMethod(object_getClass(receiver), selector);
+    const char *encoding = method ? method_getTypeEncoding(method) : NULL;
+    if (!encoding || encoding[0] != @encode(BOOL)[0] || strcmp(encoding + 1, "16@0:8") != 0) return NO;
+    return ((BOOL (*)(id, SEL))objc_msgSend)(receiver, selector) == expected;
+}
+
+// Only the work disclosure is relevant. Ignore user text, effects and AI tools.
+static BOOL ks999_markedAIVideo(id feed, Class messageClass) {
+    @try {
+        id message = ks999_feedObject(feed, NSSelectorFromString(@"disclaimerMsgV2"));
+        return [message isKindOfClass:messageClass] &&
+            ks999_feedFlagMatches(message, NSSelectorFromString(@"addAiMark"), YES) &&
+            ks999_feedFlagMatches(feed, NSSelectorFromString(@"isVideo"), YES) &&
+            ks999_feedFlagMatches(feed, NSSelectorFromString(@"isImage"), NO) &&
+            ks999_feedFlagMatches(feed, NSSelectorFromString(@"isImageCollection"), NO) &&
+            ks999_feedFlagMatches(feed, NSSelectorFromString(@"isKAtlasPhotos"), NO) &&
+            ks999_feedFlagMatches(feed, NSSelectorFromString(@"isLivePhoto"), NO);
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
 }
 
 static BOOL ks999_featuredWorkExpired(id feed, NSUInteger days) {
@@ -63,6 +90,7 @@ static BOOL ks999_feedAllowedAfterNative(id feed, BOOL nativeAllowed, KS999FeedR
     const BOOL knownFeed = rules.work && [feed isKindOfClass:rules.work];
     const BOOL isAd = rules.filterAds && knownFeed && [feed respondsToSelector:@selector(kIsAd)] && [feed kIsAd];
     if (!ks999_featuredFeedAllowed(nativeAllowed, rules.filterAds, knownFeed, isAd)) return NO;
+    if (knownFeed && rules.aiMessage && ks999_markedAIVideo(feed, rules.aiMessage)) return NO;
     return !knownFeed || !rules.days || !ks999_featuredWorkExpired(feed, rules.days);
 }
 
