@@ -2,6 +2,7 @@
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
+#include "KS999LiveFilterPolicy.h"
 
 FOUNDATION_EXPORT NSString *const KS999PublishTimeEnabledKey;
 FOUNDATION_EXPORT NSString *const KS999PublishTimeColorKey;
@@ -25,6 +26,11 @@ FOUNDATION_EXPORT NSString *const KS999FeaturedVideoDaysKey;
 FOUNDATION_EXPORT NSUInteger ks999_featuredVideoDays(void);
 FOUNDATION_EXPORT BOOL ks999_parseFeaturedVideoDays(NSString *text, NSUInteger *outDays);
 FOUNDATION_EXPORT BOOL ks999_setFeaturedVideoDays(NSUInteger days);
+
+// Two switch rows share one persisted scope. Missing or invalid values are off.
+FOUNDATION_EXPORT NSString *const KS999LiveFilterModeKey;
+FOUNDATION_EXPORT KS999LiveFilterMode ks999_liveFilterMode(void);
+FOUNDATION_EXPORT BOOL ks999_setLiveFilterMode(KS999LiveFilterMode mode);
 
 FOUNDATION_EXPORT NSString *const KS999AdFloatHiddenKey;
 FOUNDATION_EXPORT NSNotificationName const KS999AdFloatPreferencesDidChangeNotification;

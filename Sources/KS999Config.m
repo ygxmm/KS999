@@ -187,6 +187,38 @@ BOOL ks999_setFeaturedVideoDays(NSUInteger days) {
     return YES;
 }
 
+NSString *const KS999LiveFilterModeKey = @"com.ygxmm.ks999.live_filter_mode";
+static atomic_int ks999_liveModeCache;
+
+static KS999LiveFilterMode ks999_readLiveFilterMode(NSUserDefaults *defaults) {
+    id value = [defaults objectForKey:KS999LiveFilterModeKey];
+    if (![value isKindOfClass:NSNumber.class] ||
+        CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) return KS999LiveFilterOff;
+    double number = [value doubleValue];
+    if (number == KS999LiveFilterFeatured) return KS999LiveFilterFeatured;
+    if (number == KS999LiveFilterAll) return KS999LiveFilterAll;
+    return KS999LiveFilterOff;
+}
+
+KS999LiveFilterMode ks999_liveFilterMode(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        atomic_store(&ks999_liveModeCache, ks999_readLiveFilterMode(NSUserDefaults.standardUserDefaults));
+    });
+    return (KS999LiveFilterMode)atomic_load(&ks999_liveModeCache);
+}
+
+BOOL ks999_setLiveFilterMode(KS999LiveFilterMode mode) {
+    if (!NSThread.isMainThread || (mode != KS999LiveFilterOff &&
+        mode != KS999LiveFilterFeatured && mode != KS999LiveFilterAll)) return NO;
+    if (ks999_liveFilterMode() == mode) return YES;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setInteger:(NSInteger)mode forKey:KS999LiveFilterModeKey];
+    KS999LiveFilterMode saved = ks999_readLiveFilterMode(defaults);
+    atomic_store(&ks999_liveModeCache, saved);
+    return saved == mode;
+}
+
 NSString *const KS999AdFloatHiddenKey = @"com.ygxmm.ks999.hide_ad_float";
 NSNotificationName const KS999AdFloatPreferencesDidChangeNotification = @"com.ygxmm.ks999.ad_float_preferences_changed";
 static dispatch_once_t ks999_adFloatPreferenceOnce;

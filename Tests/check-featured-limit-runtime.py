@@ -45,9 +45,12 @@ class FeaturedLimitRuntimeContracts(unittest.TestCase):
         follow = body(HOOK, '+ (BOOL)followSlideFilter:(id)feed {')
         self.assertEqual(featured.count('%orig(feed)'), 1)
         self.assertIn('const BOOL nativeAllowed = %orig(feed);', featured)
-        self.assertIn('ks999_adAllowedAfterNative(feed, nativeAllowed) && !ks999_featuredWorkExpired(feed)', featured)
-        self.assertNotIn('ks999_featuredWorkExpired', thanos + follow)
-        self.assertIn('return nativeAllowed;', body(HOOK, 'static BOOL ks999_adAllowedAfterNative('))
+        self.assertIn('ks999_feedAllowedAfterNative(feed, nativeAllowed, ks999_feedRules(YES))', featured)
+        self.assertEqual(HOOK.count('ks999_feedRules(YES)'), 1)
+        for other in (thanos, follow, body(HOOK, 'static id ks999_filterFeedList(')):
+            self.assertIn('ks999_feedRules(NO)', other)
+            self.assertNotIn('ks999_featuredWorkExpired', other)
+        self.assertIn('return nativeAllowed;', body(HOOK, 'static BOOL ks999_feedAllowedAfterNative('))
         for alias in ('KS999KwaiBrowseAdListFilter', 'KS999KwaiProfileAdModel',
                       'KS999KwaiFollowAdModel', 'KS999KwaiLocalAdModel', 'KS999KwaiBasePageModel'):
             section = HOOK.split('%hook ' + alias, 1)[1].split('%end', 1)[0]
@@ -55,20 +58,25 @@ class FeaturedLimitRuntimeContracts(unittest.TestCase):
 
     def test_work_identity_live_bypass_and_timestamp_abi(self):
         expiry = body(HOOK, 'static BOOL ks999_featuredWorkExpired(')
-        for token in ('ks999_featuredVideoDays()', 'objc_lookUpClass("KSFeed")',
-                      'objc_lookUpClass("KSLiveFeed")', '[feed isKindOfClass:work]',
-                      '(live && [feed isKindOfClass:live])',
-                      'NSSelectorFromString(@"timestamp")',
-                      'class_getInstanceMethod(object_getClass(feed), selector)',
-                      'strcmp(encoding, "@16@0:8") != 0', 'objc_msgSend',
+        rules = body(HOOK, 'static KS999FeedRules ks999_feedRules(')
+        accept = body(HOOK, 'static BOOL ks999_feedAllowedAfterNative(')
+        getter = body(HOOK, 'static id ks999_feedObject(')
+        self.assertIn('rules.days = featured ? ks999_featuredVideoDays() : 0;', rules)
+        self.assertIn('(rules.filterAds || rules.days) ? objc_lookUpClass("KSFeed")', rules)
+        self.assertIn('(rules.filterLive || rules.days) ? objc_lookUpClass("KSLiveFeed")', rules)
+        self.assertIn('rules.work && [feed isKindOfClass:rules.work]', accept)
+        self.assertIn('!knownFeed || !rules.days || !ks999_featuredWorkExpired(feed, rules.days)', accept)
+        self.assertLess(accept.index('[feed isKindOfClass:rules.live]'), accept.index('ks999_featuredWorkExpired'))
+        for token in ('ks999_feedObject(feed, NSSelectorFromString(@"timestamp"))',
                       'CFBooleanGetTypeID()', 'ks999_featuredVideoExpired'):
             self.assertIn(token, expiry)
-        self.assertLess(expiry.index('if (!days || !feed)'), expiry.index('objc_msgSend'))
-        self.assertLess(expiry.index('strcmp(encoding'), expiry.index('objc_msgSend'))
+        self.assertIn('class_getInstanceMethod(object_getClass(feed), selector)', getter)
+        self.assertIn('strcmp(encoding, "@16@0:8") != 0', getter)
+        self.assertLess(getter.index('strcmp(encoding'), getter.index('objc_msgSend'))
         self.assertIn('@catch (__unused NSException *exception)', expiry)
         for forbidden in ('setHidden:', 'setContentOffset:', 'setFrame:', 'dispatch_after',
                           'filterOutput:', 'validFeedsWithObjects:', 'setFeeds:'):
-            self.assertNotIn(forbidden, expiry)
+            self.assertNotIn(forbidden, expiry + rules + getter + accept)
 
     def test_private_preference_is_default_zero_and_read_from_atomic_snapshot(self):
         self.assertIn('KS999FeaturedVideoDaysKey', CONFIG_H)

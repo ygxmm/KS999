@@ -22,11 +22,13 @@ class FeaturedAdContracts(unittest.TestCase):
         for selector in ('featuredFilter','thanosFilter','followSlideFilter'):
             body=H.split('+ (BOOL)'+selector+':(id)feed {',1)[1].split('\n}',1)[0]
             self.assertEqual(body.count('%orig(feed)'),1)
-            self.assertLess(body.index('%orig(feed)'),body.index('ks999_adAllowedAfterNative(feed, nativeAllowed)'))
-        self.assertIn('if (!nativeAllowed || !enabled) return nativeAllowed;',H)
-        self.assertIn('ks999_featuredFeedAllowed(nativeAllowed, enabled, knownFeed, isAd)',H)
+            self.assertLess(body.index('%orig(feed)'),body.index('ks999_feedAllowedAfterNative(feed, nativeAllowed,'))
+        self.assertIn('if (!nativeAllowed || !feed) return nativeAllowed;',H)
+        self.assertIn('!ks999_featuredFeedAllowed(nativeAllowed, rules.filterAds, knownFeed, isAd)',H)
+        self.assertIn('rules.filterAds = ks999_isFeaturedAdFilterEnabled();',H)
     def test_only_proven_marker_not_text_or_view_class(self):
-        for token in ('objc_lookUpClass("KSFeed")','[feed isKindOfClass:feedClass]','[feed respondsToSelector:@selector(kIsAd)]','knownFeed ? [feed kIsAd] : NO'):
+        for token in ('objc_lookUpClass("KSFeed")','[feed isKindOfClass:rules.work]',
+                      'rules.filterAds && knownFeed && [feed respondsToSelector:@selector(kIsAd)] && [feed kIsAd]'):
             self.assertIn(token,H)
         for token in ('caption','titleLabel','feedType','KSAdTabBarFeedViewController','setHidden:','setContentOffset','scrollToIndex','setFeeds:','NSPredicate','valueForKey:'):
             self.assertNotIn(token,H)
@@ -61,14 +63,16 @@ class FeaturedAdContracts(unittest.TestCase):
         for alias,selector in (('KS999KwaiBrowseAdListFilter','filterOutput'),('KS999KwaiProfileAdModel','filterFeeds'),('KS999KwaiFollowAdModel','validFeedsWithObjects'),('KS999KwaiLocalAdModel','validFeedsWithObjects')):
             body=H.split('%hook '+alias,1)[1].split('%end',1)[0]
             self.assertEqual(body.count('%orig('),1)
-            self.assertIn('ks999_adListAfterNative(%orig(',body)
-        for text in ('![output isKindOfClass:NSArray.class]','if (!ads.count) return output;','[filtered removeObjectsAtIndexes:ads]','[output isKindOfClass:NSMutableArray.class] ? filtered : [filtered copy]'):
+            self.assertIn('ks999_filterFeedList(%orig(',body)
+        for text in ('![output isKindOfClass:NSArray.class]', 'if (!removed) return output;',
+                     '!ks999_feedAllowedAfterNative(feed, YES, rules)', '[removed addIndex:index]',
+                     '[filtered removeObjectsAtIndexes:removed]', '[output isKindOfClass:NSMutableArray.class] ? filtered : [filtered copy]'):
             self.assertIn(text,H)
         self.assertNotIn('[feeds remove',H)
     def test_shared_page_model_output_and_native_gates(self):
         body=H.split('%hook KS999KwaiBasePageModel',1)[1].split('%end',1)[0]
         self.assertEqual(body.count('%orig('),1)
-        self.assertIn('%orig(ks999_adListAfterNative(output))',body)
+        self.assertIn('%orig(ks999_filterFeedList(output))',body)
         self.assertEqual(body.count('%orig('),1)
         self.assertIn('objc_lookUpClass("KSPageModel")',H)
         self.assertIn('class_getInstanceMethod(pageModel,@selector(updateModelOutput:))',H)

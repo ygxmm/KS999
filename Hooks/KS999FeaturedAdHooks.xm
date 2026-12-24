@@ -7,33 +7,38 @@
 #import "KS999FeaturedAdNative.h"
 #import "KS999FeaturedAdPolicy.h"
 
-static BOOL ks999_adAllowedAfterNative(id feed, BOOL nativeAllowed) {
-    const BOOL enabled = ks999_isFeaturedAdFilterEnabled();
-    if (!nativeAllowed || !enabled) return nativeAllowed;
-    Class feedClass = objc_lookUpClass("KSFeed");
-    const BOOL knownFeed = feedClass && [feed isKindOfClass:feedClass] &&
-        [feed respondsToSelector:@selector(kIsAd)];
-    const BOOL isAd = knownFeed ? [feed kIsAd] : NO;
-    return ks999_featuredFeedAllowed(nativeAllowed, enabled, knownFeed, isAd);
+typedef struct {
+    BOOL filterAds;
+    BOOL filterLive;
+    NSUInteger days;
+    Class live;
+    Class liveCard;
+    Class work;
+} KS999FeedRules;
+
+// Only featuredFilter: proves Featured scope. Snapshot once per batch, not per row.
+static KS999FeedRules ks999_feedRules(BOOL featured) {
+    KS999FeedRules rules;
+    rules.filterAds = ks999_isFeaturedAdFilterEnabled();
+    rules.filterLive = ks999_liveFilterApplies(ks999_liveFilterMode(), featured);
+    rules.days = featured ? ks999_featuredVideoDays() : 0;
+    rules.live = (rules.filterLive || rules.days) ? objc_lookUpClass("KSLiveFeed") : Nil;
+    rules.liveCard = rules.filterLive && rules.live ? objc_lookUpClass("KSHomeLiveCardFeed") : Nil;
+    rules.work = (rules.filterAds || rules.days) ? objc_lookUpClass("KSFeed") : Nil;
+    return rules;
 }
 
-// Only the Featured page's per-work gate uses this rule. The other gates and
-// shared list outputs have no reliable Featured identity.
-static BOOL ks999_featuredWorkExpired(id feed) {
-    const NSUInteger days = ks999_featuredVideoDays();
-    if (!days || !feed) return NO;
-    Class work = objc_lookUpClass("KSFeed");
-    Class live = objc_lookUpClass("KSLiveFeed");
-    if (!work || ![feed isKindOfClass:work] || (live && [feed isKindOfClass:live])) return NO;
-
-    // Same NSNumber getter observed for the native publication-time row. Check
-    // the actual receiver (including KVO subclasses) before typed dispatch.
-    SEL selector = NSSelectorFromString(@"timestamp");
+// Check the concrete receiver's no-argument object getter, including KVO subclasses.
+static id ks999_feedObject(id feed, SEL selector) {
     Method method = class_getInstanceMethod(object_getClass(feed), selector);
     const char *encoding = method ? method_getTypeEncoding(method) : NULL;
-    if (!encoding || strcmp(encoding, "@16@0:8") != 0) return NO;
+    if (!encoding || strcmp(encoding, "@16@0:8") != 0) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(feed, selector);
+}
+
+static BOOL ks999_featuredWorkExpired(id feed, NSUInteger days) {
     @try {
-        id value = ((id (*)(id, SEL))objc_msgSend)(feed, selector);
+        id value = ks999_feedObject(feed, NSSelectorFromString(@"timestamp"));
         if (![value isKindOfClass:NSNumber.class] ||
             CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) return NO;
         return ks999_featuredVideoExpired((uint32_t)days, [value doubleValue],
@@ -43,58 +48,81 @@ static BOOL ks999_featuredWorkExpired(id feed) {
     }
 }
 
+static BOOL ks999_feedAllowedAfterNative(id feed, BOOL nativeAllowed, KS999FeedRules rules) {
+    if (!nativeAllowed || !feed) return nativeAllowed;
+    // Live cards are not KSFeed. A creator's live status or a Live Photo is not a live card.
+    if (rules.live && [feed isKindOfClass:rules.live]) return !rules.filterLive;
+    if (rules.liveCard && [feed isKindOfClass:rules.liveCard]) {
+        @try {
+            id bound = ks999_feedObject(feed, NSSelectorFromString(@"homeCardLiveFeed"));
+            return ![bound isKindOfClass:rules.live];
+        } @catch (__unused NSException *exception) {
+            return YES;
+        }
+    }
+    const BOOL knownFeed = rules.work && [feed isKindOfClass:rules.work];
+    const BOOL isAd = rules.filterAds && knownFeed && [feed respondsToSelector:@selector(kIsAd)] && [feed kIsAd];
+    if (!ks999_featuredFeedAllowed(nativeAllowed, rules.filterAds, knownFeed, isAd)) return NO;
+    return !knownFeed || !rules.days || !ks999_featuredWorkExpired(feed, rules.days);
+}
+
 %group KS999FeaturedAdEntry
 %hook KS999KwaiFeaturedModelFilter
 
 + (BOOL)featuredFilter:(id)feed {
     const BOOL nativeAllowed = %orig(feed);
-    return ks999_adAllowedAfterNative(feed, nativeAllowed) && !ks999_featuredWorkExpired(feed);
+    return ks999_feedAllowedAfterNative(feed, nativeAllowed, ks999_feedRules(YES));
 }
 + (BOOL)thanosFilter:(id)feed {
     const BOOL nativeAllowed = %orig(feed);
-    return ks999_adAllowedAfterNative(feed, nativeAllowed);
+    return ks999_feedAllowedAfterNative(feed, nativeAllowed, ks999_feedRules(NO));
 }
 + (BOOL)followSlideFilter:(id)feed {
     const BOOL nativeAllowed = %orig(feed);
-    return ks999_adAllowedAfterNative(feed, nativeAllowed);
+    return ks999_feedAllowedAfterNative(feed, nativeAllowed, ks999_feedRules(NO));
 }
 
 %end
 %end
 
-static id ks999_adListAfterNative(id output) {
-    if (!ks999_isFeaturedAdFilterEnabled() || ![output isKindOfClass:NSArray.class]) return output;
-    NSArray *feeds=output;
-    // 只收紧已完成的原生列表；对象型/分组结果不猜内部结构，普通内容顺序保持。
-    NSMutableIndexSet *ads=[NSMutableIndexSet indexSet];
-    [feeds enumerateObjectsUsingBlock:^(id feed, NSUInteger i, BOOL *stop) {
-        if (!ks999_adAllowedAfterNative(feed, YES)) [ads addIndex:i];
-    }];
-    if (!ads.count) return output;
-    NSMutableArray *filtered=[feeds mutableCopy];
-    [filtered removeObjectsAtIndexes:ads];
+static id ks999_filterFeedList(id output) {
+    const KS999FeedRules rules = ks999_feedRules(NO);
+    if ((!rules.live && !rules.work) || ![output isKindOfClass:NSArray.class]) return output;
+    NSArray *feeds = output;
+    NSMutableIndexSet *removed = nil;
+    NSUInteger index = 0;
+    for (id feed in feeds) {
+        if (!ks999_feedAllowedAfterNative(feed, YES, rules)) {
+            if (!removed) removed = [NSMutableIndexSet indexSet];
+            [removed addIndex:index];
+        }
+        ++index;
+    }
+    if (!removed) return output;
+    NSMutableArray *filtered = [feeds mutableCopy];
+    [filtered removeObjectsAtIndexes:removed];
     return [output isKindOfClass:NSMutableArray.class] ? filtered : [filtered copy];
 }
 %group KS999FeedAdListFilters
 %hook KS999KwaiBrowseAdListFilter
-- (id)filterOutput:(id)output { return ks999_adListAfterNative(%orig(output)); }
+- (id)filterOutput:(id)output { return ks999_filterFeedList(%orig(output)); }
 %end
 %hook KS999KwaiProfileAdModel
-- (id)filterFeeds:(id)feeds { return ks999_adListAfterNative(%orig(feeds)); }
+- (id)filterFeeds:(id)feeds { return ks999_filterFeedList(%orig(feeds)); }
 %end
 %hook KS999KwaiFollowAdModel
-- (id)validFeedsWithObjects:(id)feeds { return ks999_adListAfterNative(%orig(feeds)); }
+- (id)validFeedsWithObjects:(id)feeds { return ks999_filterFeedList(%orig(feeds)); }
 %end
 %hook KS999KwaiLocalAdModel
-- (id)validFeedsWithObjects:(id)feeds { return ks999_adListAfterNative(%orig(feeds)); }
+- (id)validFeedsWithObjects:(id)feeds { return ks999_filterFeedList(%orig(feeds)); }
 %end
 %end
 
-// KSPageModel通用feed输出入口：仅移除扁平数组中已标记KSFeed广告。
+// 共享列表没有精选身份；仅按全局规则处理扁平数组。
 %group KS999PageModelAdFilter
 %hook KS999KwaiBasePageModel
 - (void)updateModelOutput:(id)output {
-    %orig(ks999_adListAfterNative(output));
+    %orig(ks999_filterFeedList(output));
 }
 %end
 %end
