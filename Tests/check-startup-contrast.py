@@ -58,7 +58,9 @@ class Contracts(unittest.TestCase):
 
     def test_four_native_titles_only(self):
         for s in ('object_getClass(item) != itemClass', '@selector(titleLabel)', '@selector(tabSkinLabel)',
-                  'root.boxBarView != bar', '[label isDescendantOfView:item]', '[labels isEqualToArray:ks999_nativeTitles(bar)]'):
+                  'root.boxBarView != bar', '[label isDescendantOfView:item]',
+                  '[labels isEqualToArray:ks999_nativeTitles(bar, after)]', 'owners[i] != after[i]',
+                  'record.item != owners[i]', 'record.item.isSelected', 'record.appliedSelected == selected'):
             self.assertIn(s, C)
         self.assertNotIn('%hook UILabel', H)
 
@@ -75,6 +77,38 @@ class Contracts(unittest.TestCase):
                   '__weak KS999KwaiCubeBottomBar *weakBar', 'if (state.sampling) return;',
                   'if (state.canvas != canvas)', 'if (!selectedRoot) return nil;'):
             self.assertIn(s, C)
+
+    def test_sampling_and_page_identity(self):
+        self.assertEqual(C.count('drawViewHierarchyInRect:'), 1)
+        self.assertIn('ks999_titleBackdrop(', C)
+        for term in ('UIGraphicsPushContext(bitmap)', 'UIGraphicsPopContext()', 'x1 - x0, y1 - y0',
+                     'ks999_pagerMoving(pager)', 'state.pageIndex', 'pager.currentIndex',
+                     'index != state.pageIndex', 'ks999_resetTitleState(state)', 'ks999_nativeRuns(',
+                     'ks999_contrastPager(bar, canvas, &current)', 'pager != current',
+                     'pager.layer.presentationLayer', 'pager.isRepositioning', 'pager.isFastAnimation',
+                     'current.timer == weakTimer', 'pager.tracking || pager.dragging || pager.decelerating'):
+            self.assertIn(term, C)
+        self.assertNotIn('CGContextDrawImage(', C)
+        self.assertNotIn('UIGraphicsGetImageFromCurrentImageContext', C)
+        apply = C.split('static void ks999_applyTitle(', 1)[1].split('static BOOL ks999_sampleBackdrop(', 1)[0]
+        self.assertLess(apply.index('if (sampled)'), apply.index('ks999_observeTitle('))
+        self.assertLess(apply.index('record.tone = tone;'), apply.index('record.appliedSelected == selected'))
+        self.assertLess(apply.index('if (!tone.hasChoice)'), apply.index('label.textColor = color;'))
+        self.assertLess(C.index('ks999_pagerMoving(pager)'), C.index('ks999_sampleBackdrop(canvas, labels,'))
+
+    def test_settled_page_refresh_and_invalidation(self):
+        refresh = C.split('static void ks999_refreshContrast(',1)[1].split('void ks999_refreshSettledTitles(',1)[0]
+        self.assertLess(refresh.index('ks999_pagerMoving(pager)'), refresh.index('index != state.pageIndex'))
+        self.assertLess(refresh.index('index != state.pageIndex'), refresh.index('now >= state.nextSample'))
+        self.assertIn('index != state.pageIndex)) ks999_resetTitleState(state);', refresh)
+        reset = C.split('static void ks999_resetTitleState(',1)[1].split('static void ks999_stopContrast(',1)[0]
+        for token in ('ks999_restoreTitles(state)', '[state.labels removeAllObjects]', 'state.nextSample = 0'):
+            self.assertIn(token, reset)
+        self.assertIn('if (!state.timer || state.sampling) return;', C)
+        self.assertIn('pager.currentIndex == state.pageIndex', C)
+        self.assertEqual(C.count('dispatch_source_create('), 1)
+        self.assertIn('ks999_updateViewport(weakBar, state);\n        ks999_refreshSettledTitles(weakBar);', V)
+        self.assertNotIn('CADisplayLink', C)
 
     def test_native_color_adoption_and_restore(self):
         for s in ('ks999_equal(label.attributedText, record.appliedAttributed)',

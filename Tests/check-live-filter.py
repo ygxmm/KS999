@@ -75,11 +75,13 @@ class LiveFilter(unittest.TestCase):
         check = block(HOOK, 'static BOOL ks999_markedAIVideo(')
         self.assertIn('ks999_feedObject(feed, NSSelectorFromString(@"disclaimerMsgV2"))', check)
         self.assertIn('[message isKindOfClass:messageClass]', check)
-        for field in ('addAiMark', 'isVideo', 'isImage', 'isImageCollection', 'isKAtlasPhotos', 'isLivePhoto'):
-            want = 'YES' if field in ('isVideo','addAiMark') else 'NO'
-            self.assertIn('NSSelectorFromString(@"' + field + '"), ' + want, check)
+        self.assertIn('NSSelectorFromString(@"addAiMark"), YES) && ks999_plainVideo(feed)', check)
+        video = block(HOOK, 'static BOOL ks999_plainVideo(')
+        for field in ('isVideo', 'isImage', 'isImageCollection', 'isKAtlasPhotos', 'isLivePhoto'):
+            want = 'YES' if field == 'isVideo' else 'NO'
+            self.assertIn('NSSelectorFromString(@"' + field + '"), ' + want, video)
         for name in ('caption', 'aigcLabel', 'aiSubtitleInfo', 'photoAiAnalyze', 'useAIGC', 'conversationalai'):
-            self.assertNotIn(name, check)
+            self.assertNotIn(name, check + video)
         accept = block(HOOK, 'static BOOL ks999_feedAllowedAfterNative(')
         self.assertIn('knownFeed && rules.aiMessage && ks999_markedAIVideo(feed, rules.aiMessage)', accept)
         self.assertLess(accept.index('!nativeAllowed'), accept.index('ks999_markedAIVideo'))

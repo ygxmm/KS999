@@ -15,6 +15,7 @@ typedef struct {
     Class liveCard;
     Class work;
     Class aiMessage;
+    Class playletInfo;
 } KS999FeedRules;
 
 // Only featuredFilter: proves Featured scope. Snapshot once per batch, not per row.
@@ -27,6 +28,8 @@ static KS999FeedRules ks999_feedRules(BOOL featured) {
     rules.liveCard = rules.filterLive && rules.live ? objc_lookUpClass("KSHomeLiveCardFeed") : Nil;
     rules.aiMessage = ks999_filterApplies(ks999_aiFilterMode(), featured)
         ? objc_lookUpClass("KSDisclaimergeMessage") : Nil;
+    // 广告开关对所有入口生效，不随直播、AI 的范围或当前可见页变化。
+    rules.playletInfo = rules.filterAds ? objc_lookUpClass("KSFeedAdPlayletRecreationInfo") : Nil;
     rules.work = (rules.filterAds || rules.days || rules.aiMessage) ? objc_lookUpClass("KSFeed") : Nil;
     return rules;
 }
@@ -47,17 +50,38 @@ static BOOL ks999_feedFlagMatches(id receiver, SEL selector, BOOL expected) {
     return ((BOOL (*)(id, SEL))objc_msgSend)(receiver, selector) == expected;
 }
 
+static BOOL ks999_plainVideo(id feed) {
+    return ks999_feedFlagMatches(feed, NSSelectorFromString(@"isVideo"), YES) &&
+        ks999_feedFlagMatches(feed, NSSelectorFromString(@"isImage"), NO) &&
+        ks999_feedFlagMatches(feed, NSSelectorFromString(@"isImageCollection"), NO) &&
+        ks999_feedFlagMatches(feed, NSSelectorFromString(@"isKAtlasPhotos"), NO) &&
+        ks999_feedFlagMatches(feed, NSSelectorFromString(@"isLivePhoto"), NO);
+}
+
+// 10137 的短剧二创推广可以没有 kIsAd。只认专属广告模型及两项有效载荷，
+// 不按标题、通用挂件、AI 声明或所在页面判断，也不调用依赖展示状态的底栏方法。
+static BOOL ks999_playletPromotion(id feed, Class infoClass) {
+    @try {
+        id info = ks999_feedObject(feed, NSSelectorFromString(@"adPlayletRecreationInfo"));
+        if (![info isKindOfClass:infoClass]) return NO;
+        id context = ks999_feedObject(info, NSSelectorFromString(@"relatedBizContext"));
+        id params = ks999_feedObject(info, NSSelectorFromString(@"playletExtParams"));
+        return [context isKindOfClass:NSString.class] && [(NSString *)context length] &&
+            [params isKindOfClass:NSString.class] && [(NSString *)params length] &&
+            ks999_plainVideo(feed) &&
+            ks999_feedFlagMatches(feed, NSSelectorFromString(@"isStandardSerialFeed"), NO) &&
+            ks999_feedFlagMatches(feed, NSSelectorFromString(@"kste_isTubeFeed"), NO);
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+
 // Only the work disclosure is relevant. Ignore user text, effects and AI tools.
 static BOOL ks999_markedAIVideo(id feed, Class messageClass) {
     @try {
         id message = ks999_feedObject(feed, NSSelectorFromString(@"disclaimerMsgV2"));
         return [message isKindOfClass:messageClass] &&
-            ks999_feedFlagMatches(message, NSSelectorFromString(@"addAiMark"), YES) &&
-            ks999_feedFlagMatches(feed, NSSelectorFromString(@"isVideo"), YES) &&
-            ks999_feedFlagMatches(feed, NSSelectorFromString(@"isImage"), NO) &&
-            ks999_feedFlagMatches(feed, NSSelectorFromString(@"isImageCollection"), NO) &&
-            ks999_feedFlagMatches(feed, NSSelectorFromString(@"isKAtlasPhotos"), NO) &&
-            ks999_feedFlagMatches(feed, NSSelectorFromString(@"isLivePhoto"), NO);
+            ks999_feedFlagMatches(message, NSSelectorFromString(@"addAiMark"), YES) && ks999_plainVideo(feed);
     } @catch (__unused NSException *exception) {
         return NO;
     }
@@ -88,7 +112,9 @@ static BOOL ks999_feedAllowedAfterNative(id feed, BOOL nativeAllowed, KS999FeedR
         }
     }
     const BOOL knownFeed = rules.work && [feed isKindOfClass:rules.work];
-    const BOOL isAd = rules.filterAds && knownFeed && [feed respondsToSelector:@selector(kIsAd)] && [feed kIsAd];
+    const BOOL isAd = rules.filterAds && knownFeed &&
+        (([feed respondsToSelector:@selector(kIsAd)] && [feed kIsAd]) ||
+         (rules.playletInfo && ks999_playletPromotion(feed, rules.playletInfo)));
     if (!ks999_featuredFeedAllowed(nativeAllowed, rules.filterAds, knownFeed, isAd)) return NO;
     if (knownFeed && rules.aiMessage && ks999_markedAIVideo(feed, rules.aiMessage)) return NO;
     return !knownFeed || !rules.days || !ks999_featuredWorkExpired(feed, rules.days);

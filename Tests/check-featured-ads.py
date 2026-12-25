@@ -28,10 +28,28 @@ class FeaturedAdContracts(unittest.TestCase):
         self.assertIn('rules.filterAds = ks999_isFeaturedAdFilterEnabled();',H)
     def test_only_proven_marker_not_text_or_view_class(self):
         for token in ('objc_lookUpClass("KSFeed")','[feed isKindOfClass:rules.work]',
-                      'rules.filterAds && knownFeed && [feed respondsToSelector:@selector(kIsAd)] && [feed kIsAd]'):
+                      'const BOOL isAd = rules.filterAds && knownFeed &&',
+                      '[feed respondsToSelector:@selector(kIsAd)] && [feed kIsAd]'):
             self.assertIn(token,H)
         for token in ('caption','titleLabel','feedType','KSAdTabBarFeedViewController','setHidden:','setContentOffset','scrollToIndex','setFeeds:','NSPredicate','valueForKey:'):
             self.assertNotIn(token,H)
+    def test_global_playlet_promotion_shares_existing_ad_gate(self):
+        self.assertIn('rules.playletInfo = rules.filterAds ? objc_lookUpClass("KSFeedAdPlayletRecreationInfo") : Nil;', H)
+        self.assertEqual(H.count('ks999_isFeaturedAdFilterEnabled()'), 1)
+        self.assertNotRegex(C+F+H, r'(?i)playlet_filter_mode|playletFilterMode|playletPair')
+        self.assertEqual(C.count('@"过滤广告"'), 1)
+        call = H.split('const BOOL isAd = ',1)[1].split(';',1)[0]
+        self.assertRegex(call, r'^rules\.filterAds && knownFeed &&\s+\(\(\[feed respondsToSelector:@selector\(kIsAd\)\] && \[feed kIsAd\]\) \|\|\s+\(rules\.playletInfo && ks999_playletPromotion\(feed, rules\.playletInfo\)\)\)$')
+        test = H.split('static BOOL ks999_playletPromotion(',1)[1].split('\n}',1)[0]
+        for check in ('@"adPlayletRecreationInfo"', '![info isKindOfClass:infoClass]',
+                      '@"relatedBizContext"', '@"playletExtParams"', 'ks999_plainVideo(feed)',
+                      '@"isStandardSerialFeed"), NO)', '@"kste_isTubeFeed"), NO)',
+                      '[(NSString *)context length]', '[(NSString *)params length]', '@catch'):
+            self.assertIn(check, test)
+        self.assertEqual(test.count('isKindOfClass:NSString.class'),2)
+        for bad in ('kste_showTube', 'selectedVC', 'tunaPLCMeta', 'disclaimerMsgV2', 'nativeAllowed', 'featuredFilter:'):
+            self.assertNotIn(bad, test)
+
     def test_runtime_abi_guards(self):
         for token in ('class_getClassMethod(filter,selectors[i])','class_getInstanceMethod(feed, @selector(kIsAd))','method_getNumberOfArguments(gate)!=3','method_getNumberOfArguments(marker) != 2','@encode(BOOL)','@encode(id)'):
             self.assertIn(token,H)

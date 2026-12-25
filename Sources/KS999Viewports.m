@@ -1,5 +1,6 @@
 #import "KS999Viewports.h"
 #import "KS999ViewportNative.h"
+#import "KS999BarContrast.h"
 #import "KS999ViewportPolicy.h"
 #import "KS999Config.h"
 #import "KS999LivePreview.h"
@@ -1318,6 +1319,7 @@ void ks999_requestViewportUpdate(KS999KwaiCubeBottomBar *bar) {
     dispatch_async(dispatch_get_main_queue(), ^{
         state.queued = NO;
         ks999_updateViewport(weakBar, state);
+        ks999_refreshSettledTitles(weakBar);
     });
 }
 
