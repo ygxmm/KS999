@@ -2,6 +2,7 @@
 #import "KS999Config.h"
 #import "KS999Viewports.h"
 #import "KS999BarContrast.h"
+#import "KS999BottomTabs.h"
 #import "KS999FollowDetail.h"
 #import "KS999FeaturedCommentBackdrop.h"
 #import "KS999Quicksilver.h"
@@ -88,7 +89,8 @@ void ks999_updateCubeBottomBar(KS999KwaiCubeBottomBar *bar, dispatch_block_t nat
         if (nativeUpdate) nativeUpdate();
         return;
     }
-    if (!state && ks999_isBottomBarTransparentEnabled()) {
+    // 即使透明关闭，按钮重排也需要共享同一个防重入边界。
+    if (!state) {
         state = [KS999CubeBottomBarState new];
         objc_setAssociatedObject(bar, &ks999_cubeBottomBarStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
@@ -101,6 +103,8 @@ void ks999_updateCubeBottomBar(KS999KwaiCubeBottomBar *bar, dispatch_block_t nat
         }
         BOOL owned = ks999_ownsBottomBar(bar);
         ks999_trackBottomBar(bar, owned);
+        // 先让原生完成布局，再排按钮和点击区，最后随动只采仍可见的标题。
+        ks999_updateBottomTabs(bar, owned && bar.rootVC != nil);
         if (state && owned && ks999_isBottomBarTransparentEnabled()) ks999_hideBackground(bar, state);
         else ks999_restoreBackground(bar, state);
         ks999_updateBottomBarContrast(bar, state && owned && ks999_isBottomBarTransparentEnabled());

@@ -2,6 +2,7 @@
 #import "KS999AboutController.h"
 #import "KS999PublishTimeSettingsController.h"
 #import "KS999HomeChannelSettingsController.h"
+#import "KS999BottomTabSettingsController.h"
 #import "KS999NativeFactory.h"
 #import "KS999Config.h"
 #import "KS999BottomBar.h"
@@ -17,6 +18,7 @@ static NSString *const KS999AIAllRow = @"com.ygxmm.ks999.ai-filter-all-row";
 static NSString *const KS999AIFeaturedRow = @"com.ygxmm.ks999.ai-filter-featured-row";
 static NSString *const KS999LiveAllRow = @"com.ygxmm.ks999.live-filter-all-row";
 static NSString *const KS999LiveFeaturedRow = @"com.ygxmm.ks999.live-filter-featured-row";
+static NSString *const KS999BottomTabSettingsKey = @"com.ygxmm.ks999.bottom-tab-settings";
 
 static UIImage *ks999_systemIcon(NSString *name) {
     UIImage *image = [UIImage systemImageNamed:name];
@@ -154,6 +156,7 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
 @property (nonatomic, strong) KSSettingItemCell *hotEntryHiddenCell;
 @property (nonatomic, strong) KS999PublishTimeRow *publishTimeRow;
 @property (nonatomic, strong) KS999HomeChannelRow *homeChannelRow;
+@property (nonatomic, strong) KS999HomeChannelRow *bottomTabRow;
 @property (nonatomic, strong) KS999HomeChannelRow *featuredVideoLimitRow;
 @property (nonatomic, weak) UIAlertController *featuredVideoLimitAlert;
 @property (nonatomic, weak) UIAlertAction *featuredVideoLimitSaveAction;
@@ -184,6 +187,7 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
 - (BOOL)ks999_openAboutSection:(KS999AboutSection)section;
 - (BOOL)ks999_openPublishTimePage:(KS999PublishTimeRow *)sender;
 - (BOOL)ks999_openHomeChannelPage:(KS999HomeChannelRow *)sender;
+- (BOOL)ks999_openBottomTabPage:(KS999HomeChannelRow *)sender;
 - (BOOL)ks999_openFeaturedVideoLimitEditor:(KS999HomeChannelRow *)sender;
 - (BOOL)ks999_isCurrentFeaturedVideoLimitRow:(KS999HomeChannelRow *)sender;
 - (void)ks999_featuredVideoLimitInputChanged:(UITextField *)sender;
@@ -343,7 +347,14 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         [group addArrangedSubview:homeSpacing];
         [group addArrangedSubview:self.homeChannelRow];
     }
-    // Its own optional card sits after channel settings and before About.
+    if (self.bottomTabRow) {
+        UIView *bottomTabSpacing = [UIView new];
+        [bottomTabSpacing.heightAnchor constraintEqualToConstant:16].active = YES;
+        self.bottomTabRow.translatesAutoresizingMaskIntoConstraints = NO;
+        [group addArrangedSubview:bottomTabSpacing];
+        [group addArrangedSubview:self.bottomTabRow];
+    }
+    // Its own optional card sits after the navigation cards and before About.
     if (self.featuredVideoLimitRow) {
         UIView *featuredLimitSpacing = [UIView new];
         [featuredLimitSpacing.heightAnchor constraintEqualToConstant:16].active = YES;
@@ -403,6 +414,18 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         if (sender.nativeCell.baseSettingItem != sender.item ||
             ![sender.item.settingKey isEqualToString:@"com.ygxmm.ks999.home-channel-settings"]) return NO;
         return ks999_openHomeChannelSettings(self, self.nativeBackground, self.previousNavigationHidden);
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+- (BOOL)ks999_openBottomTabPage:(KS999HomeChannelRow *)sender {
+    if (!NSThread.isMainThread || !sender || sender != self.bottomTabRow || !sender.enabled ||
+        !sender.window || sender.window != self.viewIfLoaded.window ||
+        ![sender isDescendantOfView:self.scrollView] || !ks999_publishTimeNativeABI()) return NO;
+    @try {
+        if (sender.nativeCell.superview != sender || sender.nativeCell.baseSettingItem != sender.item ||
+            ![sender.item.settingKey isEqualToString:KS999BottomTabSettingsKey]) return NO;
+        return ks999_openBottomTabSettings(self, self.nativeBackground, self.previousNavigationHidden);
     } @catch (__unused NSException *exception) {
         return NO;
     }
@@ -562,7 +585,8 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
     // 关于详情仍属于插件设置栈，暂不归还进入插件前的导航栏显隐状态。
     if (([navigation.topViewController isKindOfClass:KS999AboutController.class] ||
          [navigation.topViewController isKindOfClass:KS999PublishTimeSettingsController.class] ||
-         [navigation.topViewController isKindOfClass:KS999HomeChannelSettingsController.class]) &&
+         [navigation.topViewController isKindOfClass:KS999HomeChannelSettingsController.class] ||
+         [navigation.topViewController isKindOfClass:KS999BottomTabSettingsController.class]) &&
         [navigation.viewControllers containsObject:self]) return;
     BOOL previousHidden = self.previousNavigationHidden;
     id<UIViewControllerTransitionCoordinator> transition = self.transitionCoordinator;
@@ -765,6 +789,50 @@ static BOOL ks999_addOptionalHomeChannelSettings(KS999SettingsController *page) 
             [cell.trailingAnchor constraintEqualToAnchor:row.trailingAnchor]
         ]];
         page.homeChannelRow = row;
+        return YES;
+    } @catch (__unused NSException *exception) {
+        return NO;
+    }
+}
+
+static BOOL ks999_addOptionalBottomTabSettings(KS999SettingsController *page) {
+    if (!NSThread.isMainThread || !page) return NO;
+    @try {
+        if (!ks999_publishTimeNativeABI()) return NO;
+        KSSettingItem *item = ks999_makeNativeSetting(@"底栏隐藏", KS999BottomTabSettingsKey, NO);
+        if (![item isKindOfClass:NSClassFromString(@"KSSettingItem")] ||
+            ![item.settingKey isEqualToString:KS999BottomTabSettingsKey]) return NO;
+        item.settingItemType = 2;
+        item.image = ks999_systemIcon(@"eye.slash");
+        item.indicatorImage = ks999_systemIcon(@"chevron.forward");
+        KSSettingItemCell *cell = ks999_makeNativeSettingCell(item, nil);
+        if (![cell isKindOfClass:NSClassFromString(@"KSSettingItemCell")] || cell.baseSettingItem != item) return NO;
+        CGFloat height = [cell.class cellHeightWithItem:item];
+        if (!isfinite(height) || height <= 0) return NO;
+        KS999HomeChannelRow *row = [KS999HomeChannelRow new];
+        row.nativeCell = cell;
+        row.item = item;
+        row.isAccessibilityElement = YES;
+        row.accessibilityLabel = item.title;
+        row.accessibilityTraits = UIAccessibilityTraitButton;
+        row.accessibilityIdentifier = KS999BottomTabSettingsKey;
+        row.accessibilityHint = @"打开独立的底栏功能隐藏设置。";
+        __weak KS999SettingsController *weakPage = page;
+        __weak KS999HomeChannelRow *weakRow = row;
+        row.activate = ^BOOL { return [weakPage ks999_openBottomTabPage:weakRow]; };
+        [row addTarget:row action:@selector(ks999_handleTap) forControlEvents:UIControlEventTouchUpInside];
+        cell.userInteractionEnabled = NO;
+        cell.accessibilityElementsHidden = YES;
+        cell.translatesAutoresizingMaskIntoConstraints = NO;
+        [row addSubview:cell];
+        [NSLayoutConstraint activateConstraints:@[
+            [row.heightAnchor constraintEqualToConstant:height],
+            [cell.topAnchor constraintEqualToAnchor:row.topAnchor],
+            [cell.bottomAnchor constraintEqualToAnchor:row.bottomAnchor],
+            [cell.leadingAnchor constraintEqualToAnchor:row.leadingAnchor],
+            [cell.trailingAnchor constraintEqualToAnchor:row.trailingAnchor]
+        ]];
+        page.bottomTabRow = row;
         return YES;
     } @catch (__unused NSException *exception) {
         return NO;
@@ -1076,6 +1144,7 @@ void ks999_openSettings(UIResponder *source) {
     ks999_addOptionalAutoScrollNextSettings(page); // Failure omits only the new auto-next card.
     ks999_addOptionalShareSaveSettings(page); // Failure omits only the new download card.
     ks999_addOptionalHomeChannelSettings(page); // Failure omits only the new navigation row.
+    ks999_addOptionalBottomTabSettings(page); // Failure omits only the bottom-tab entry.
     ks999_addOptionalFeaturedVideoLimitSettings(page); // Failure omits only the new limit card.
     BOOL hasPublishTimeSettings = ks999_addOptionalPublishTimeSettings(page);
     hotEntryHiddenItem.lastInCard = !hasPublishTimeSettings;
