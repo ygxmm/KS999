@@ -356,6 +356,28 @@ void ks999_setStartupMuteEnabled(BOOL enabled) {
     atomic_store(&ks999_startupMutePreferenceCache, enabled);
 }
 
+NSString *const KS999CaptionCleanupKey = @"com.ygxmm.ks999.caption_cleanup";
+static dispatch_once_t ks999_captionCleanupPreferenceOnce;
+static atomic_bool ks999_captionCleanupPreferenceCache;
+
+static void ks999_loadCaptionCleanupPreference(void) {
+    dispatch_once(&ks999_captionCleanupPreferenceOnce, ^{
+        BOOL enabled = [NSUserDefaults.standardUserDefaults boolForKey:KS999CaptionCleanupKey];
+        atomic_store(&ks999_captionCleanupPreferenceCache, enabled);
+    });
+}
+
+BOOL ks999_isCaptionCleanupEnabled(void) {
+    ks999_loadCaptionCleanupPreference();
+    return atomic_load(&ks999_captionCleanupPreferenceCache);
+}
+
+void ks999_setCaptionCleanupEnabled(BOOL enabled) {
+    ks999_loadCaptionCleanupPreference();
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:KS999CaptionCleanupKey];
+    atomic_store(&ks999_captionCleanupPreferenceCache, enabled);
+}
+
 NSString *const KS999SplashAdRemovalKey = @"com.ygxmm.ks999.remove_splash_ads";
 NSString *const KS999BottomBarTransparentKey = @"com.ygxmm.ks999.bottom_bar_transparent";
 NSString *const KS999FeaturedAdFilterKey = @"com.ygxmm.ks999.filter_featured_ads";

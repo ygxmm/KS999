@@ -50,6 +50,7 @@ class CommentHideContracts(unittest.TestCase):
             "KS999FeaturedVideoDaysKey": "com.ygxmm.ks999.featured_video_days",
             "KS999LiveFilterModeKey": "com.ygxmm.ks999.live_filter_mode",
             "KS999AIFilterModeKey": "com.ygxmm.ks999.ai_filter_mode",
+            "KS999CaptionCleanupKey": "com.ygxmm.ks999.caption_cleanup",
             "KS999AdFloatHiddenKey": "com.ygxmm.ks999.hide_ad_float",
             "KS999StartupMuteEnabledKey": "com.ygxmm.ks999.startup_mute",
             "KS999AutoScrollNextEnabledKey": "com.ygxmm.ks999.auto_scroll_next",

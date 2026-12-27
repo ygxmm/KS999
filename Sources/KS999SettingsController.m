@@ -152,6 +152,8 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
 @property (nonatomic, strong) KSSettingItemCell *featuredAdFilterCell;
 @property (nonatomic, strong) KS999ScopePair *livePair;
 @property (nonatomic, strong) KS999ScopePair *aiPair;
+@property (nonatomic, strong) KSSettingItemCell *captionCleanupCell;
+@property (nonatomic, strong) KSSettingItem *captionCleanupItem;
 @property (nonatomic, strong) KSSettingItemCell *commentInputHiddenCell;
 @property (nonatomic, strong) KSSettingItemCell *hotEntryHiddenCell;
 @property (nonatomic, strong) KS999PublishTimeRow *publishTimeRow;
@@ -257,6 +259,8 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
             [rows insertObject:self.aiPair.allCell atIndex:++anchor];
             [rows insertObject:self.aiPair.featuredCell atIndex:++anchor];
         }
+        if (self.captionCleanupCell)
+            [rows insertObject:self.captionCleanupCell atIndex:++anchor];
     }
     UIStackView *group = [[UIStackView alloc] initWithArrangedSubviews:rows];
     group.axis = UILayoutConstraintAxisVertical;
@@ -636,6 +640,7 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         cell != self.featuredAdFilterCell && cell != self.commentInputHiddenCell &&
         cell != self.livePair.allCell && cell != self.livePair.featuredCell &&
         cell != self.aiPair.allCell && cell != self.aiPair.featuredCell &&
+        cell != self.captionCleanupCell &&
         cell != self.hotEntryHiddenCell && cell != self.adFloatCell &&
         cell != self.commercialPromotionCell &&
         cell != self.shareSaveCell &&
@@ -658,6 +663,11 @@ static NSString *ks999_featuredVideoLimitTitle(NSUInteger days) {
         [self ks999_toggleScope:self.livePair cell:cell enabled:sender.isOn];
     } else if (cell == self.aiPair.allCell || cell == self.aiPair.featuredCell) {
         [self ks999_toggleScope:self.aiPair cell:cell enabled:sender.isOn];
+    } else if (cell == self.captionCleanupCell && sender == self.captionCleanupCell.rightSwitch &&
+               item == self.captionCleanupItem && cell.delegate == self &&
+               [item.settingKey isEqualToString:KS999CaptionCleanupKey]) {
+        item.currentValue = @(sender.isOn);
+        ks999_setCaptionCleanupEnabled(sender.isOn);
     } else if (cell == self.commentInputHiddenCell && sender == self.commentInputHiddenCell.rightSwitch &&
                [item.settingKey isEqualToString:KS999CommentInputHiddenKey]) {
         item.currentValue = @(sender.isOn);
@@ -745,6 +755,24 @@ static KS999ScopePair *ks999_makeScopePair(KS999SettingsController *page, BOOL a
         return pair;
     } @catch (__unused NSException *exception) {
         return nil;
+    }
+}
+
+static BOOL ks999_addOptionalCaptionCleanupSettings(KS999SettingsController *page) {
+    if (!NSThread.isMainThread || !page) return NO;
+    @try {
+        if (!ks999_nativeSettingRowABI()) return NO;
+        KSSettingItemCell *cell = ks999_makeScopeRow(
+            @"文案去除 #话题和 @提及", KS999CaptionCleanupKey, @"text.alignleft",
+            @"下次生成作品文案时生效，不修改原文。", ks999_isCaptionCleanupEnabled());
+        if (!cell) return NO;
+        cell.delegate = page;
+        if (cell.delegate != page) return NO;
+        page.captionCleanupItem = cell.baseSettingItem;
+        page.captionCleanupCell = cell;
+        return YES;
+    } @catch (__unused NSException *exception) {
+        return NO;
     }
 }
 
@@ -1138,6 +1166,7 @@ void ks999_openSettings(UIResponder *source) {
     KS999SettingsController *page = [KS999SettingsController new];
     page.livePair = ks999_makeScopePair(page, NO);
     page.aiPair = ks999_makeScopePair(page, YES);
+    ks999_addOptionalCaptionCleanupSettings(page);
     ks999_addOptionalAdFloatSettings(page); // A failed optional row cannot abort the old page.
     ks999_addOptionalCommercialPromotionSettings(page); // Independent from permissions and the ad-float toggle.
     ks999_addOptionalStartupMuteSettings(page); // Failure omits only the new startup-mute card.

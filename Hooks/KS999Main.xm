@@ -15,6 +15,7 @@
 #import "KS999Quicksilver.h"
 #import "KS999HotEntry.h"
 #import "KS999PublishTime.h"
+#import "KS999Caption.h"
 #import "KS999AdFloat.h"
 #import "KS999CommercialPromotion.h"
 #import "KS999ShareSave.h"
@@ -174,6 +175,7 @@ static BOOL ks999_installHooks(void) {
     // Optional capability: its ABI gate must never disable the existing settings
     // or other feature installers on unsupported application versions.
     ks999_installPublishTimeHooks();
+    ks999_installCaptionHooks(); // 只在作品文案子类处理显示副本。
     ks999_installAdFloatHooks(); // Optional pendant capability, independent of existing modules.
     ks999_installShareSaveHooks(); // 分享按钮长按；独立于列表准入和自动播放。
     ks999_installCommercialPromotionHooks(); // 独立可选，某个推广类缺失不阻塞别的功能。

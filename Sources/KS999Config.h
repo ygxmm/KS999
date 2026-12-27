@@ -51,6 +51,11 @@ FOUNDATION_EXPORT NSString *const KS999StartupMuteEnabledKey;
 FOUNDATION_EXPORT BOOL ks999_isStartupMuteEnabled(void);
 FOUNDATION_EXPORT void ks999_setStartupMuteEnabled(BOOL enabled);
 
+// Default off. The next native caption generation reads this preference.
+FOUNDATION_EXPORT NSString *const KS999CaptionCleanupKey;
+FOUNDATION_EXPORT BOOL ks999_isCaptionCleanupEnabled(void);
+FOUNDATION_EXPORT void ks999_setCaptionCleanupEnabled(BOOL enabled);
+
 FOUNDATION_EXPORT NSString *const KS999SplashAdRemovalKey;
 FOUNDATION_EXPORT NSString *const KS999BottomBarTransparentKey;
 FOUNDATION_EXPORT NSString *const KS999FeaturedAdFilterKey;
